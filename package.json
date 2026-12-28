@@ -1,0 +1,20 @@
+{
+  "name": "roguelike-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Unthemed, mobile-first chill roguelike gameplay lab featuring 6 playable prototypes.",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "tsc --noEmit && SINGLE_FILE=1 vite build",
+    "build:pages": "tsc --noEmit && SINGLE_FILE=1 vite build && mkdir -p prototypes/lab && cp dist-single/lab-app.html prototypes/lab/index.html",
+    "test:sim": "tsx scripts/simulate.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vite-plugin-singlefile": "^2.1.0"
+  }
+}
