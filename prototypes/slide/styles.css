@@ -1,0 +1,138 @@
+/* Prototype-specific layout polish for SLIDE (builds on ../../shared/theme.css) */
+
+.app-shell {
+  touch-action: manipulation;
+}
+
+.icon-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+}
+
+.status-strip {
+  padding: 5px 14px 4px;
+  min-height: 28px;
+}
+
+.slide-turn-info {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  letter-spacing: 0.03em;
+}
+
+.playfield-wrap {
+  padding: 4px 12px 6px;
+}
+
+.playfield-canvas {
+  cursor: pointer;
+  box-shadow:
+    0 6px 0 rgba(30, 36, 43, 0.09),
+    0 12px 26px rgba(30, 36, 43, 0.12);
+}
+
+.thumb-tray {
+  gap: 7px;
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+}
+
+.mod-chip {
+  min-height: 44px;
+  padding: 4px 12px 4px 8px;
+  font-size: 11.5px;
+}
+
+.mod-chip.empty-label {
+  min-height: 36px;
+}
+
+.tray-actions {
+  align-items: center;
+  gap: 8px;
+}
+
+.slide-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.legend-chip .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  display: inline-block;
+}
+
+.legend-you {
+  color: #164E37;
+  font-weight: 700;
+}
+
+.dot-you {
+  background: #257A57;
+  box-shadow: 0 0 0 1.5px #FDFBF7 inset, 0 0 0 1px #164E37;
+}
+.dot-sage { background: var(--accent-sage); }
+.dot-terra { background: var(--accent-terra); }
+.dot-cobalt { background: var(--accent-cobalt); }
+.dot-ochre { background: var(--accent-ochre); }
+
+.slide-wait-btn {
+  flex: 0 0 auto;
+  min-height: 48px;
+  min-width: 128px;
+  padding: 0 16px;
+  font-size: 13px;
+  border-radius: 14px;
+}
+
+.slide-wait-btn.has-pulse {
+  background: var(--accent-ochre);
+  color: #1E242B;
+  border-color: rgba(30, 36, 43, 0.22);
+  box-shadow: 0 3px 0 #9C6C0F, 0 6px 14px rgba(217, 155, 38, 0.22);
+}
+
+.slide-wait-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+.micro-hint {
+  font-size: 11.5px;
+  max-width: calc(100% - 24px);
+  text-align: center;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+@media (max-width: 360px) {
+  .slide-legend {
+    gap: 4px 6px;
+  }
+  .slide-wait-btn {
+    min-width: 112px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+}

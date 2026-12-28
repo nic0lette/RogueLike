@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+    <title>SLIDE — Kinetic Ceramic Roguelike</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='7' fill='%23FDFBF7' stroke='%23164E37' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='8.5' fill='%23257A57' stroke='%23FDFBF7' stroke-width='2'/%3E%3Cpolygon points='16,11 17.6,14.4 21,16 17.6,17.6 16,21 14.4,17.6 11,16 14.4,14.4' fill='%23FDFBF7'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../../shared/theme.css" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="lab-stage">
+      <div class="app-shell" id="app">
+        <header class="hud-bar" id="hud"></header>
+
+        <section class="status-strip" aria-live="polite">
+          <span class="status-badge" id="status-room">Entry Grid</span>
+          <span class="slide-turn-info" id="status-turn">Turn 1</span>
+        </section>
+
+        <section class="playfield-wrap" id="playfield">
+          <canvas class="playfield-canvas" id="board-canvas" aria-label="SLIDE 5x5 tactical board"></canvas>
+          <div class="callout-layer" id="callout-layer"></div>
+        </section>
+
+        <footer class="thumb-tray">
+          <div class="mod-strip" id="mod-strip" aria-label="Active mods"></div>
+          <div class="tray-actions">
+            <div class="slide-legend" aria-hidden="true">
+              <span class="legend-chip legend-you"><i class="dot dot-you"></i>YOU</span>
+              <span class="legend-chip"><i class="dot dot-terra"></i>Foe / Shove</span>
+              <span class="legend-chip"><i class="dot dot-sage"></i>Step</span>
+              <span class="legend-chip"><i class="dot dot-cobalt"></i>Ice / Vault</span>
+            </div>
+            <button type="button" class="btn btn-secondary slide-wait-btn" id="btn-wait">
+              Wait / Pulse
+            </button>
+          </div>
+        </footer>
+      </div>
+    </main>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

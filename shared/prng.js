@@ -1,0 +1,106 @@
+// Seeded PRNG utilities (Mulberry32) — zero dependencies, deterministic across Node & browser.
+
+const SEED_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function randomSeed(length = 6) {
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += SEED_ALPHABET[Math.floor(Math.random() * SEED_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function hashSeed(input) {
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    return (input >>> 0) || 0x9e3779b9;
+  }
+  const str = String(input ?? 'LAB001').trim().toUpperCase();
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 0x9e3779b9;
+}
+
+export function createRng(seed) {
+  let state = hashSeed(seed);
+
+  function next() {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  function int(min, max) {
+    const lo = Math.ceil(Math.min(min, max));
+    const hi = Math.floor(Math.max(min, max));
+    if (lo === hi) return lo;
+    return lo + Math.floor(next() * (hi - lo + 1));
+  }
+
+  function float(min, max) {
+    return min + next() * (max - min);
+  }
+
+  function chance(prob) {
+    return next() < prob;
+  }
+
+  function pick(arr) {
+    if (!arr || arr.length === 0) return undefined;
+    return arr[Math.floor(next() * arr.length)];
+  }
+
+  function shuffle(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(next() * (i + 1));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  function sample(arr, n) {
+    if (!arr || n <= 0) return [];
+    const shuffled = shuffle(arr);
+    return shuffled.slice(0, Math.min(n, shuffled.length));
+  }
+
+  function weightedPick(items, weightFn) {
+    if (!items || items.length === 0) return undefined;
+    let total = 0;
+    const weights = items.map((item) => {
+      const w = Math.max(0, Number(weightFn(item)) || 0);
+      total += w;
+      return w;
+    });
+    if (total <= 0) return pick(items);
+    let r = next() * total;
+    for (let i = 0; i < items.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return items[i];
+    }
+    return items[items.length - 1];
+  }
+
+  function getState() {
+    return state >>> 0;
+  }
+
+  return {
+    next,
+    int,
+    float,
+    chance,
+    pick,
+    shuffle,
+    sample,
+    weightedPick,
+    getState,
+    seed: String(seed ?? 'LAB001'),
+  };
+}

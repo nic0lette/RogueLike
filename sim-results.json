@@ -1,0 +1,77 @@
+{
+  "generatedAt": "2026-12-27T14:21:49.096Z",
+  "results": [
+    {
+      "prototype": "vector",
+      "seeds": 500,
+      "random": {
+        "winRate": 0.326,
+        "avgStages": 4.73,
+        "avgTurns": 52.11,
+        "avgModTriggersPerTurn": 1.43,
+        "maxChain": 33,
+        "crashes": 0,
+        "softlocks": 0
+      },
+      "smart": {
+        "winRate": 1,
+        "avgStages": 7,
+        "avgTurns": 18.26,
+        "avgModTriggersPerTurn": 4,
+        "maxChain": 39,
+        "crashes": 0,
+        "softlocks": 0,
+        "uniqueWinningMods": 24
+      },
+      "elapsedMs": 115002
+    },
+    {
+      "prototype": "slide",
+      "seeds": 300,
+      "random": {
+        "winRate": 0,
+        "avgStages": 2.1,
+        "avgTurns": 23.08,
+        "avgModTriggersPerTurn": 0.486,
+        "maxChain": 7,
+        "crashes": 0,
+        "softlocks": 0
+      },
+      "smart": {
+        "winRate": 0.8567,
+        "avgStages": 5.9,
+        "avgTurns": 46.8,
+        "avgModTriggersPerTurn": 1.077,
+        "maxChain": 8,
+        "crashes": 0,
+        "softlocks": 0,
+        "uniqueWinningMods": 18
+      },
+      "elapsedMs": 1048
+    },
+    {
+      "prototype": "cascade",
+      "seeds": 300,
+      "random": {
+        "winRate": 0,
+        "avgStages": 2.34,
+        "avgTurns": 26.3,
+        "avgModTriggersPerTurn": 0.24,
+        "maxChain": 9,
+        "crashes": 0,
+        "softlocks": 0
+      },
+      "smart": {
+        "winRate": 0.897,
+        "avgStages": 6.72,
+        "avgTurns": 27.8,
+        "avgModTriggersPerTurn": 5.44,
+        "maxChain": 12,
+        "crashes": 0,
+        "softlocks": 0,
+        "uniqueWinningMods": 24
+      },
+      "elapsedMs": 2421
+    }
+  ]
+}

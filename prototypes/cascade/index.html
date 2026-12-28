@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="description" content="CASCADE — Spatial domino-circuit tile-placing roguelike." />
+    <title>CASCADE — Prototype Lab</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='7' fill='%23E9E2D4' stroke='%23D95D39' stroke-width='2'/%3E%3Cpath d='M16 7v18M7 16h18' stroke='%23366899' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23D99B26'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="../../shared/theme.css" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="lab-stage">
+      <div class="app-shell" id="app-shell">
+        <header class="hud-bar" id="hud-bar"></header>
+
+        <div class="status-strip">
+          <span class="status-badge" id="status-left">STAGE 1</span>
+          <div class="cascade-status-right">
+            <span class="bonus-banner" id="bonus-banner" hidden>BONUS ACT</span>
+            <button type="button" class="bag-pill" id="btn-bag" title="View Bag">BAG 8</button>
+          </div>
+        </div>
+
+        <section class="playfield-wrap" id="playfield-wrap">
+          <canvas
+            class="playfield-canvas"
+            id="cascade-canvas"
+            aria-label="Cascade ceramic tray"
+          ></canvas>
+          <div class="callout-layer" id="callout-layer"></div>
+        </section>
+
+        <footer class="thumb-tray">
+          <div class="hand-row" id="hand-row" role="group" aria-label="Tile hand"></div>
+
+          <div class="cascade-action-bar" id="action-bar">
+            <span class="preview-summary" id="preview-summary">Select a tile & tap a cell</span>
+            <button type="button" class="btn-shift" id="btn-shift" hidden>Shift</button>
+            <button type="button" class="btn btn-terra btn-place" id="btn-place" disabled>
+              Place
+            </button>
+          </div>
+
+          <div class="mod-strip" id="mod-strip" aria-label="Active relics and drafted mods"></div>
+        </footer>
+      </div>
+    </main>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,97 @@
+/* Minimal VECTOR-specific layout tweaks on top of shared/theme.css */
+
+.playfield-wrap {
+  padding: 6px 10px;
+}
+
+.playfield-canvas {
+  cursor: crosshair;
+  box-shadow:
+    0 8px 24px rgba(30, 36, 43, 0.14),
+    0 2px 0 rgba(255, 255, 255, 0.7) inset;
+}
+
+.playfield-canvas.dragging {
+  cursor: grabbing;
+}
+
+.status-strip {
+  padding: 6px 14px 4px;
+}
+
+.status-right {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cozy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  min-height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+}
+
+.cozy-pill:active {
+  transform: translateY(1px);
+}
+
+.cozy-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(30, 36, 43, 0.24);
+  transition: background 0.15s ease;
+}
+
+.cozy-pill.active {
+  background: var(--accent-sage-soft);
+  border-color: rgba(61, 131, 97, 0.42);
+  color: #285C43;
+}
+
+.cozy-pill.active .cozy-dot {
+  background: var(--accent-sage);
+}
+
+.power-pill {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  min-width: 52px;
+  text-align: center;
+}
+
+.power-pill.hot {
+  background: var(--accent-terra-soft);
+  border-color: rgba(217, 93, 57, 0.35);
+  color: #9E3F24;
+}
+
+.thumb-tray {
+  gap: 6px;
+}
+
+/* Keep Copy Seed + Encore actions tidy inside summary modal */
+.summary-actions #btn-copy-seed.copied {
+  background: var(--accent-sage-soft);
+  border-color: rgba(61, 131, 97, 0.42);
+  color: #285C43;
+}
