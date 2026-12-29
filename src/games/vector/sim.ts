@@ -66,10 +66,36 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
     const base = Math.atan2(g.y - sim.player.y, g.x - sim.player.x);
     candidates.push({ angle: base, power: 0.88 });
   }
+  if (sim.tempShields < 2) {
+    for (const ped of sim.pedestals) {
+      if (ped.collected) continue;
+      const base = Math.atan2(ped.y - sim.player.y, ped.x - sim.player.x);
+      candidates.push({ angle: base, power: 0.72 });
+    }
+  }
 
   // Focused bank-shot angle sweep
   for (const ang of [-2.55, -2.1, -1.57, -1.04, -0.59]) {
     candidates.push({ angle: ang, power: 0.95 });
+  }
+
+  // When Solar Nova is active, also sample lower-power shots toward cover behind pillars/blocks
+  const novaActive = enemies.some((e) => e.intent?.type === 'solar_nova');
+  if (novaActive) {
+    const boss = enemies.find((e) => e.kind === 'boss');
+    if (boss) {
+      for (const b of sim.getBossCoverBlockers()) {
+        const dx = b.x - boss.x;
+        const dy = b.y - boss.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 10) continue;
+        const coverX = b.x + (dx / d) * (b.r + 36);
+        const coverY = b.y + (dy / d) * (b.r + 36);
+        const ca = Math.atan2(coverY - sim.player.y, coverX - sim.player.x);
+        const cd = Math.hypot(coverX - sim.player.x, coverY - sim.player.y);
+        candidates.push({ angle: ca, power: Math.min(0.85, Math.max(0.28, cd / 260)) });
+      }
+    }
   }
 
   for (const cand of candidates) {
@@ -84,7 +110,7 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
       if (preview.hitTarget.isLethal) score += 45;
       else if (target && target.kind !== 'boss' && target.hp <= 2) score += 22;
       if (preview.hitTarget.isBankShot) score += 16;
-      if (target && target.kind === 'sniper') score += 16;
+      if (target && target.kind === 'sniper') score += 18;
       if (target && target.kind === 'charger') score += 12;
       if (target && target.kind === 'splitter') score += 10;
       if (target && target.kind === 'boss') score += 18;
@@ -116,9 +142,11 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
       }
     }
 
-    // Avoid resting in enemy attack lanes when another shot is safer
+    // Respect enemy threat zones and reward tucking into pillar/block cover!
     if (preview.restInDanger) {
-      score -= 28;
+      score -= novaActive ? 60 : 40;
+    } else if (preview.restInCover) {
+      score += novaActive ? 28 : 16;
     }
 
     score += cand.power * 8;
@@ -195,15 +223,15 @@ function runSingleBot(
       } else if (sim.phase === 'offer_route') {
         let routeId = offeredRoutes[0]?.id ?? 'pinball';
         if (mode === 'smart' && offeredRoutes.length > 0) {
-          if (sim.hp <= 2) {
-            const heal = offeredRoutes.find(
-              (r) => r.id === 'center_pit' || r.id === 'speed_track' || r.id === 'six_pockets'
-            );
+          const bossHeal = offeredRoutes.find((r) => r.id === 'boss_vault_heal');
+          const bossGuard = offeredRoutes.find((r) => r.id === 'boss_vault_guard');
+          if (bossHeal || bossGuard) {
+            routeId = (sim.hp <= 3 ? bossHeal ?? bossGuard : bossGuard ?? bossHeal)!.id;
+          } else if (sim.hp <= 2) {
+            const heal = offeredRoutes.find((r) => r.id === 'center_pit' || r.id === 'six_pockets');
             routeId = (heal ?? offeredRoutes[0]).id;
           } else {
-            const guard = offeredRoutes.find(
-              (r) => r.id === 'pinball' || r.id === 'orbital' || r.id === 'alley'
-            );
+            const guard = offeredRoutes.find((r) => r.id === 'pinball' || r.id === 'orbital' || r.id === 'alley');
             routeId = (guard ?? offeredRoutes[0]).id;
           }
         } else if (offeredRoutes.length > 0) {
@@ -396,6 +424,55 @@ function runInvariantChecks(): string[] {
     const err = Math.hypot(sim.player.x - prev.endX, sim.player.y - prev.endY);
     if (err >= 10) {
       failures.push(`INVARIANT PREVIEW: rest position error ${err.toFixed(1)}px >= 10px`);
+    }
+  }
+
+  // 6. SOLAR_NOVA_COVER: hiding behind a Vault pillar blocks Solar Nova (0 dmg), open ground takes 2 dmg
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_NOVA', false, true);
+    sim.stage = TOTAL_STAGES;
+    sim.roomArchetype = 'boss_vault';
+    sim.phase = 'offer_route';
+    sim.routeOptions = [
+      { id: 'boss_vault_heal', title: 'Vault', tag: 'BOSS', accent: 'terra', icon: 'pillar', rewardLabel: '', description: '' },
+    ];
+    sim.stage = TOTAL_STAGES - 1;
+    sim.chooseRoute('boss_vault_heal');
+    const boss = sim.enemies.find((e) => e.kind === 'boss')!;
+    const pillar = sim.obstacles.find((o) => o.kind === 'pillar')!;
+    // Keep only boss for isolated test
+    sim.enemies = [boss];
+    sim.hp = 4;
+    sim.tempShields = 0;
+    const dx = pillar.x - boss.x;
+    const dy = pillar.y - boss.y;
+    const d = Math.hypot(dx, dy);
+    // Position player tucked directly behind the pillar relative to Boss
+    sim.player.x = pillar.x + (dx / d) * (pillar.r + 24);
+    sim.player.y = pillar.y + (dy / d) * (pillar.r + 24);
+    sim.bossPhaseTick = 2;
+    sim.computeIntents();
+    if (!sim.isPointShieldedFromBoss(boss, sim.player.x, sim.player.y)) {
+      failures.push('INVARIANT SOLAR_NOVA_COVER: player directly behind pillar was not reported shielded');
+    }
+    sim.phase = 'rest_settle';
+    for (let i = 0; i < 90 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+    if (sim.hp !== 4) {
+      failures.push(`INVARIANT SOLAR_NOVA_COVER: shielded player took ${4 - sim.hp} dmg from Solar Nova`);
+    }
+    // Now move player into the open center and confirm Solar Nova hits for 2 dmg
+    sim.player.x = ARENA.cx;
+    sim.player.y = ARENA.bottom - 90;
+    sim.bossPhaseTick = 2;
+    sim.computeIntents();
+    if (sim.isPointShieldedFromBoss(boss, sim.player.x, sim.player.y)) {
+      failures.push('INVARIANT SOLAR_NOVA_COVER: open center player was wrongly reported shielded');
+    }
+    sim.phase = 'rest_settle';
+    for (let i = 0; i < 90 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+    if (sim.hp !== 2) {
+      failures.push(`INVARIANT SOLAR_NOVA_COVER: exposed player expected hp=2 after 2-dmg Solar Nova, got hp=${sim.hp}`);
     }
   }
 

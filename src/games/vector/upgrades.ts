@@ -355,7 +355,7 @@ export const VECTOR_ROUTES: RouteOption[] = [
     tag: 'ARENA',
     accent: 'sage',
     icon: 'dash',
-    rewardLabel: '+1 Heart',
+    rewardLabel: '+Speed Bells',
     description: 'Four fast boost lanes loop around the edges like a racetrack.',
     previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
       <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
@@ -476,9 +476,56 @@ export const VECTOR_ROUTES: RouteOption[] = [
   },
 ];
 
+const BOSS_VAULT_SVG = (accentTint: string) => `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+  <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+  <rect x="6" y="6" width="108" height="70" rx="10" fill="${accentTint}" stroke="rgba(122,36,24,0.3)" stroke-width="1.2" stroke-dasharray="4 3"/>
+  ${SVG_CORNER_HOLES(6)}
+  <polygon points="33,38 23,74 44,74" fill="rgba(37,122,87,0.16)"/>
+  <polygon points="87,38 76,74 97,74" fill="rgba(37,122,87,0.16)"/>
+  <polygon points="60,8 71,14 71,27 60,33 49,27 49,14" fill="#7A2418" stroke="#1E242B" stroke-width="1.8"/>
+  <circle cx="56" cy="20" r="2.1" fill="#FFFFFF"/>
+  <circle cx="64" cy="20" r="2.1" fill="#FFFFFF"/>
+  <circle cx="33" cy="36" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+  <circle cx="87" cy="36" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+  <circle cx="34" cy="59" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+  <circle cx="86" cy="59" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+  <circle cx="17" cy="48" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+  <circle cx="17" cy="48" r="2.4" fill="#D95D39"/>
+  <circle cx="103" cy="48" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+  <circle cx="103" cy="48" r="2.4" fill="#D95D39"/>
+  <circle cx="60" cy="48" r="3" fill="#F2E2BA" stroke="#257A57" stroke-width="1.2" stroke-dasharray="2 2"/>
+</svg>`;
+
+export const VECTOR_BOSS_ROUTES: RouteOption[] = [
+  {
+    id: 'boss_vault_heal',
+    title: 'The Hex Vault (Heal)',
+    tag: 'BOSS',
+    accent: 'terra',
+    icon: 'pillar',
+    rewardLabel: '+2 Hearts & Bombs',
+    description: 'Boss arena with 4 cover pillars to hide from Solar Nova. Enter with +2 Hearts and extra Pop-Gems.',
+    previewSvg: BOSS_VAULT_SVG('rgba(217,93,57,0.06)'),
+  },
+  {
+    id: 'boss_vault_guard',
+    title: 'The Hex Vault (Guard)',
+    tag: 'BOSS',
+    accent: 'cobalt',
+    icon: 'shield',
+    rewardLabel: '+2 Guard & Bells',
+    description: 'Boss arena with 4 cover pillars to hide from Solar Nova. Enter with +2 Guard and extra Speed Bells.',
+    previewSvg: BOSS_VAULT_SVG('rgba(54,104,153,0.06)'),
+  },
+];
+
 export const VECTOR_ROUTE_MAP: Record<string, RouteOption> = Object.fromEntries(
-  VECTOR_ROUTES.map((r) => [r.id, r])
+  [...VECTOR_ROUTES, ...VECTOR_BOSS_ROUTES].map((r) => [r.id, r])
 );
+
+export function pickVectorBossRoutes(): RouteOption[] {
+  return VECTOR_BOSS_ROUTES.map((r) => ({ ...r }));
+}
 
 export function getVectorUpgrade(id: string): UpgradeDef | undefined {
   return VECTOR_UPGRADE_MAP[id];

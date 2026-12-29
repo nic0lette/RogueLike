@@ -6,6 +6,7 @@ import {
   VECTOR_ROUTE_MAP,
   VECTOR_UPGRADE_MAP,
   getVectorUpgrade,
+  pickVectorBossRoutes,
   pickVectorRoutes,
   rollVectorDraft,
 } from './upgrades';
@@ -154,13 +155,17 @@ export interface GravityWell {
 }
 
 export interface EnemyIntent {
-  type: 'stunned' | 'step' | 'charge' | 'boss_charge' | 'laser' | 'radial';
+  type: 'stunned' | 'step' | 'charge' | 'boss_charge' | 'laser' | 'radial' | 'solar_nova';
   targetX: number;
   targetY: number;
   dirX: number;
   dirY: number;
   dashLen?: number;
+  tracking?: boolean;
+  quakeR?: number;
+  overchargeR?: number;
   summon?: boolean;
+  summonKind?: 'stepper' | 'sniper';
   summonPos?: { x: number; y: number };
   rays?: { dirX: number; dirY: number; endX: number; endY: number }[];
 }
@@ -275,6 +280,8 @@ export interface ShotPreview {
   boomArc: { x: number; y: number }[] | null;
   restRings: { kind: 'magnet' | 'repulse'; x: number; y: number; r: number }[];
   restInDanger: boolean;
+  restInCover: boolean;
+  trackingLasers: { x1: number; y1: number; x2: number; y2: number; blocked: boolean; hitsPlayer: boolean }[];
   ghostBumper: { x: number; y: number; r: number } | null;
   bankPulseMarks: { x: number; y: number; charge: number }[];
   endX: number;
@@ -344,6 +351,7 @@ interface EnemyTurnAction {
   targetY: number;
   intent: EnemyIntent;
   crashEnemyId: number | null;
+  pillarCrash: boolean;
   fired: boolean;
   hitChecked: boolean;
 }
@@ -447,8 +455,8 @@ export class VectorSim {
   bonusChime = false;
   bonusGem = false;
 
-  hp = 4;
-  maxHp = 4;
+  hp = 5;
+  maxHp = 5;
   tempShields = 0;
   stageCushionProcs = 0;
 
@@ -512,11 +520,11 @@ export class VectorSim {
   // Enemy turn state
   enemyTurnTimer = 0;
   enemyTurnDuration = 0.44;
-  private enemyTurnHurtDone = false;
+  private enemyTurnDamageDone = 0;
   private enemyActions: EnemyTurnAction[] = [];
 
   // Pending spawns (splitter minis / boss summons)
-  private pendingMinis: { x: number; y: number; vx: number; vy: number }[] = [];
+  private pendingMinis: { x: number; y: number; vx: number; vy: number; kind?: 'stepper' | 'sniper'; hp?: number }[] = [];
 
   stats: VectorStats = this.freshStats();
   private opts: VectorSimOptions;
@@ -617,6 +625,32 @@ export class VectorSim {
       .map(({ x, y, r, index }) => ({ x, y, r, index }));
   }
 
+  getBossCoverBlockers(): { x: number; y: number; r: number }[] {
+    const blockers: { x: number; y: number; r: number }[] = [];
+    for (const o of this.obstacles) {
+      if (o.kind === 'pillar') blockers.push({ x: o.x, y: o.y, r: o.r });
+    }
+    for (const e of this.enemies) {
+      if (e.alive && e.kind === 'block') blockers.push({ x: e.x, y: e.y, r: e.r });
+    }
+    return blockers;
+  }
+
+  isPointShieldedFromBoss(boss: VectorEnemy, px: number, py: number): boolean {
+    const dx = px - boss.x;
+    const dy = py - boss.y;
+    const d = Math.hypot(dx, dy);
+    if (d < boss.r + 4) return false;
+    const dirX = dx / d;
+    const dirY = dy / d;
+    for (const b of this.getBossCoverBlockers()) {
+      const pad = b.r + 2;
+      const t = rayCircleIntersect(boss.x, boss.y, dirX, dirY, b.x, b.y, pad, d - 4);
+      if (t !== null && t > 1) return true;
+    }
+    return false;
+  }
+
   getOrbitSatellitePos(): { x: number; y: number; r: number } {
     return {
       x: this.player.x + Math.cos(this.orbiterAngle) * (this.player.r + 22),
@@ -708,8 +742,8 @@ export class VectorSim {
     this.starterModId = null;
     this.bonusChime = false;
     this.bonusGem = false;
-    this.hp = 4;
-    this.maxHp = 4;
+    this.hp = 5;
+    this.maxHp = 5;
     this.tempShields = 0;
     this.stageCushionProcs = 0;
     this.upgrades = [];
@@ -770,11 +804,22 @@ export class VectorSim {
     this.roomArchetype = chosen.id;
     this.routeOptions = [];
 
-    if (chosen.id === 'pinball' || chosen.id === 'orbital') {
+    if (chosen.id === 'boss_vault_heal') {
+      this.roomArchetype = 'boss_vault';
+      this.hp = Math.min(this.maxHp, this.hp + 2);
+      this.bonusGem = true;
+    } else if (chosen.id === 'boss_vault_guard') {
+      this.roomArchetype = 'boss_vault';
+      this.tempShields = Math.min(2, this.tempShields + 2);
+      this.bonusChime = true;
+      this.emit({ type: 'guard_gain', x: this.player.x, y: this.player.y });
+    } else if (chosen.id === 'pinball' || chosen.id === 'orbital') {
       this.tempShields = Math.min(1, this.tempShields + 1);
       this.emit({ type: 'guard_gain', x: this.player.x, y: this.player.y });
-    } else if (chosen.id === 'center_pit' || chosen.id === 'speed_track' || chosen.id === 'six_pockets') {
+    } else if (chosen.id === 'center_pit' || chosen.id === 'six_pockets') {
       this.hp = Math.min(this.maxHp, this.hp + 1);
+    } else if (chosen.id === 'speed_track') {
+      this.bonusChime = true;
     } else if (chosen.id === 'alley') {
       this.bonusChime = true;
       this.bonusGem = true;
@@ -804,12 +849,13 @@ export class VectorSim {
   }
 
   private openRouteOffer(): void {
-    const routes = pickVectorRoutes(this.roomArchetype, this.rng);
+    const nextStage = this.stage + 1;
+    const isNextBoss = this.isBossStage(nextStage);
+    const routes = isNextBoss ? pickVectorBossRoutes() : pickVectorRoutes(this.roomArchetype, this.rng);
     this.routeOptions = routes;
     this.phase = 'offer_route';
-    const nextStage = this.stage + 1;
-    const subtitle = this.isBossStage(nextStage)
-      ? `Stage ${nextStage} is the Hex Core Boss! Pick your arena bonus.`
+    const subtitle = isNextBoss
+      ? `Stage ${nextStage}: Enter The Hex Vault! Choose your prep bonus.`
       : `Choose Stage ${nextStage} arena layout & bonus.`;
     this.opts.onOfferRoutes?.(routes, subtitle);
   }
@@ -882,12 +928,12 @@ export class VectorSim {
       case 'charger':
         return { r: 15, hp: (this.stage >= 4 ? 5 : 4) + encoreBonus };
       case 'sniper':
-        return { r: 14, hp: (this.stage >= 5 ? 4 : 3) + encoreBonus };
+        return { r: 14, hp: (this.stage >= 5 ? 3 : 2) + Math.floor(encoreBonus / 2) };
       case 'splitter':
         return { r: 15, hp: (this.stage >= 4 ? 5 : 4) + encoreBonus };
       case 'boss': {
         const encoreBoss = this.stage > TOTAL_STAGES ? Math.floor((this.stage - TOTAL_STAGES) / 5 + 1) * 6 : 0;
-        return { r: 26, hp: 30 + encoreBoss };
+        return { r: 26, hp: 20 + encoreBoss };
       }
     }
   }
@@ -988,7 +1034,11 @@ export class VectorSim {
       this.hp = this.maxHp;
     }
 
-    const archetypeId = this.stage === 1 ? 'classic' : this.roomArchetype || 'pinball';
+    const archetypeId = this.isBossStage()
+      ? 'boss_vault'
+      : this.stage === 1
+        ? 'classic'
+        : this.roomArchetype || 'pinball';
     this.roomArchetype = archetypeId;
     this.pockets = buildPockets(archetypeId, this.isBossStage());
     this.obstacles = [];
@@ -1003,49 +1053,36 @@ export class VectorSim {
     const aw = ARENA.w;
 
     if (this.isBossStage()) {
+      // Dedicated Hex Vault: 4 symmetrical cover pillars (block Solar Nova & bait Pillar Crash),
+      // 2 overchargeable side bumpers, 2 central spine chimes, and 2 upper flank Pop-Gems.
       this.obstacles.push(
-        this.makeObstacle('pillar', ox + 88, oy + 266, 18),
-        this.makeObstacle('pillar', ox + aw - 88, oy + 266, 18),
-        this.makeObstacle('bumper', ox + 78, oy + 124, 15),
-        this.makeObstacle('bumper', ox + aw - 78, oy + 124, 15)
+        this.makeObstacle('pillar', ox + 92, oy + 206, 20),
+        this.makeObstacle('pillar', ox + aw - 92, oy + 206, 20),
+        this.makeObstacle('pillar', ox + 96, oy + 356, 20),
+        this.makeObstacle('pillar', ox + aw - 96, oy + 356, 20),
+        this.makeObstacle('bumper', ox + 44, oy + 280, 15),
+        this.makeObstacle('bumper', ox + aw - 44, oy + 280, 15)
       );
       this.chimes.push(
-        this.makeChime(ARENA.cx, oy + 266, 0),
-        this.makeChime(ARENA.cx, oy + 356, 2)
+        this.makeChime(ARENA.cx, oy + 280, 0),
+        this.makeChime(ARENA.cx, oy + 394, 2)
       );
-      if (archetypeId === 'pinball') {
-        this.obstacles.push(
-          this.makeObstacle('bumper', ARENA.cx, oy + 318, 15),
-          this.makeObstacle('bumper', ox + 64, oy + 368, 14),
-          this.makeObstacle('bumper', ox + aw - 64, oy + 368, 14)
-        );
-      } else if (archetypeId === 'orbital') {
-        const ringCy = oy + 266;
-        for (let i = 0; i < 4; i++) {
-          const a = (i * Math.PI * 2) / 4;
-          const orb: OrbitSpec = { cx: ARENA.cx, cy: ringCy, orbitR: 84, angle: a, speed: 0.45 };
-          this.chimes.push(this.makeChime(orb.cx + Math.cos(a) * orb.orbitR, orb.cy + Math.sin(a) * orb.orbitR, i + 1, orb));
-        }
-      } else if (archetypeId === 'speed_track') {
-        this.boostLanes.push(
-          this.makeBoostLane(ox + 34, oy + 280, -Math.PI / 2, 180, 24),
-          this.makeBoostLane(ox + aw - 34, oy + 280, -Math.PI / 2, 180, 24)
-        );
-      } else if (archetypeId === 'alley') {
-        this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 342, -Math.PI / 2, 118, 30));
-      }
-      this.gems.push(this.makeGem(ox + 58, oy + 178), this.makeGem(ox + aw - 58, oy + 178));
+      this.gems.push(
+        this.makeGem(ox + 56, oy + 140),
+        this.makeGem(ox + aw - 56, oy + 140)
+      );
+      // 2 Sanctuary Guard Pedestals tucked inside the lower pillars' Solar Nova shadow cones
+      this.pedestals.push(
+        { id: this.nextId++, x: ox + 78, y: oy + 411, r: PEDESTAL_R, collected: false, phase: 0 },
+        { id: this.nextId++, x: ox + aw - 78, y: oy + 411, r: PEDESTAL_R, collected: false, phase: Math.PI }
+      );
 
-      const boss = this.createEnemy('boss', ARENA.cx, oy + 132);
+      const boss = this.createEnemy('boss', ARENA.cx, oy + 116);
       this.enemies.push(boss);
-      const sSpot = this.findClearSpot(ox + 64, oy + 196, 14, 12);
-      this.enemies.push(this.createEnemy('sniper', sSpot.x, sSpot.y, 4));
-      const bSpot = this.findClearSpot(ox + aw - 66, oy + 200, 18, 12);
-      this.enemies.push(this.createEnemy('block', bSpot.x, bSpot.y, 5));
-      const cSpot = this.findClearSpot(ARENA.cx, oy + 216, 15, 12);
-      this.enemies.push(this.createEnemy('charger', cSpot.x, cSpot.y, 5));
-      const tSpot = this.findClearSpot(ARENA.cx - 48, oy + 110, 14, 12);
-      this.enemies.push(this.createEnemy('stepper', tSpot.x, tSpot.y, 3));
+      const sSpot = this.findClearSpot(ox + 58, oy + 190, 14, 12);
+      this.enemies.push(this.createEnemy('sniper', sSpot.x, sSpot.y, 2));
+      const bSpot = this.findClearSpot(ox + aw - 58, oy + 190, 18, 12);
+      this.enemies.push(this.createEnemy('block', bSpot.x, bSpot.y, 4));
     } else {
       this.buildStageLayout(archetypeId);
       const roster = this.buildEnemyRoster();
@@ -1083,6 +1120,9 @@ export class VectorSim {
     if (this.bonusChime) {
       this.bonusChime = false;
       this.placeRandomChime(oy + 125, oy + 350);
+      if (this.roomArchetype === 'speed_track') {
+        this.placeRandomChime(oy + 125, oy + 350);
+      }
     }
     if (this.bonusGem) {
       this.bonusGem = false;
@@ -1248,48 +1288,45 @@ export class VectorSim {
         { kind: 'stepper', hp: 3 },
         { kind: 'block', hp: 4 },
         { kind: 'charger', hp: 3 },
-        { kind: 'sniper', hp: 3 },
+        { kind: 'sniper', hp: 2 },
       ];
     }
     if (this.stage === 3) {
       return [
         { kind: 'stepper', hp: 3 },
-        { kind: 'stepper', hp: 3 },
+        { kind: 'stepper', hp: 2 },
         { kind: 'splitter', hp: 4 },
-        { kind: 'sniper', hp: 3 },
-        { kind: 'charger', hp: 4 },
+        { kind: 'sniper', hp: 2 },
+        { kind: 'charger', hp: 3 },
       ];
     }
     if (this.stage === 4) {
       return [
-        { kind: 'block', hp: 5 },
+        { kind: 'block', hp: 4 },
         { kind: 'charger', hp: 4 },
         { kind: 'splitter', hp: 4 },
-        { kind: 'sniper', hp: 4 },
-        { kind: 'stepper', hp: 4 },
+        { kind: 'sniper', hp: 2 },
         { kind: 'stepper', hp: 3 },
       ];
     }
     if (this.stage === 5) {
       return [
-        { kind: 'sniper', hp: 4 },
+        { kind: 'sniper', hp: 3 },
         { kind: 'block', hp: 5 },
-        { kind: 'charger', hp: 5 },
-        { kind: 'splitter', hp: 5 },
-        { kind: 'sniper', hp: 4 },
         { kind: 'charger', hp: 4 },
+        { kind: 'splitter', hp: 4 },
         { kind: 'stepper', hp: 3 },
+        { kind: 'charger', hp: 4 },
       ];
     }
     if (this.stage === 6) {
       return [
         { kind: 'splitter', hp: 5 },
-        { kind: 'charger', hp: 5 },
-        { kind: 'block', hp: 6 },
-        { kind: 'sniper', hp: 4 },
-        { kind: 'sniper', hp: 4 },
-        { kind: 'stepper', hp: 4 },
         { kind: 'charger', hp: 4 },
+        { kind: 'block', hp: 5 },
+        { kind: 'sniper', hp: 3 },
+        { kind: 'sniper', hp: 2 },
+        { kind: 'stepper', hp: 3 },
       ];
     }
     // Encore escalating mix
@@ -1376,7 +1413,7 @@ export class VectorSim {
       }
 
       if (e.kind === 'stepper' || e.kind === 'splitter' || e.kind === 'block') {
-        const baseStep = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
+        const baseStep = e.kind === 'block' ? 64 : e.kind === 'splitter' ? 92 : e.isMini ? 82 : 118;
         const stepDist = baseStep + Math.min(125, overtime * 24);
         const d = Math.min(stepDist, Math.max(0, n.d - (e.r + this.player.r - 2)));
         const rawTx = clamp(e.x + n.x * d, ARENA.x + e.r + 6, ARENA.right - e.r - 6);
@@ -1388,9 +1425,10 @@ export class VectorSim {
           targetY: safeT.y,
           dirX: n.x,
           dirY: n.y,
+          quakeR: e.kind === 'block' ? 64 : undefined,
         };
       } else if (e.kind === 'charger') {
-        const dashLen = 215 + Math.min(130, overtime * 22);
+        const dashLen = 235 + Math.min(130, overtime * 22);
         const ray = this.castLaserRay(e.x, e.y, n.x, n.y, dashLen, e.id);
         const stopD = Math.max(0, ray.dist - e.r);
         e.intent = {
@@ -1400,6 +1438,7 @@ export class VectorSim {
           dirX: n.x,
           dirY: n.y,
           dashLen,
+          quakeR: 42,
         };
       } else if (e.kind === 'sniper') {
         const ray = this.castLaserRay(e.x, e.y, n.x, n.y, 640, e.id);
@@ -1409,23 +1448,22 @@ export class VectorSim {
           targetY: ray.endY,
           dirX: n.x,
           dirY: n.y,
+          tracking: true,
         };
       } else if (e.kind === 'boss') {
         const cycle = this.bossPhaseTick % 3;
-        if (cycle === 0) {
-          const spokeCount = overtime > 0 ? 8 : 6;
-          const baseAngle = this.bossPhaseTick % 2 === 0 ? 0 : Math.PI / spokeCount;
-          const rays: { dirX: number; dirY: number; endX: number; endY: number }[] = [];
-          for (let k = 0; k < spokeCount; k++) {
-            const a = baseAngle + (k * Math.PI * 2) / spokeCount;
-            const dx = Math.cos(a);
-            const dy = Math.sin(a);
-            const ray = this.castLaserRay(e.x, e.y, dx, dy, 540, e.id);
-            rays.push({ dirX: dx, dirY: dy, endX: ray.endX, endY: ray.endY });
-          }
-          e.intent = { type: 'radial', targetX: e.x, targetY: e.y, dirX: n.x, dirY: n.y, rays };
-        } else if (cycle === 1) {
-          const dashLen = 245 + Math.min(115, overtime * 20);
+        if (cycle === 2) {
+          // Phase 3 Finale: Arena-wide Solar Nova blocked ONLY by Stone Pillars & living Blocks!
+          e.intent = {
+            type: 'solar_nova',
+            targetX: e.x,
+            targetY: e.y,
+            dirX: n.x,
+            dirY: n.y,
+          };
+        } else if (cycle === 0) {
+          // Phase 1: Boss Charge (bait into a Pillar to crash & crack shield!) + Bumper Overcharge (66px!)
+          const dashLen = 270 + Math.min(115, overtime * 20);
           const ray = this.castLaserRay(e.x, e.y, n.x, n.y, dashLen, e.id);
           const stopD = Math.max(0, ray.dist - e.r);
           e.intent = {
@@ -1435,15 +1473,18 @@ export class VectorSim {
             dirX: n.x,
             dirY: n.y,
             dashLen,
+            overchargeR: 66,
           };
         } else {
+          // Phase 2: Tracking Crimson Laser (block with pillars/foes for 2-dmg Friendly Fire!) + Vault Summon
           const ray = this.castLaserRay(e.x, e.y, n.x, n.y, 640, e.id);
           const shouldSummon = this.enemies.filter((x) => x.alive && x.kind !== 'boss').length < 2;
+          const summonKind: 'stepper' | 'sniper' = this.bossPhaseTick % 2 === 0 ? 'stepper' : 'sniper';
           let summonPos: { x: number; y: number } | undefined;
           if (shouldSummon) {
             const prefX = clamp(e.x + (this.stageTurn % 2 === 0 ? -74 : 74), ARENA.x + 42, ARENA.right - 42);
-            const prefY = clamp(e.y + 54, ARENA.y + 62, ARENA.bottom - 180);
-            summonPos = this.findClearSpot(prefX, prefY, 10, 12);
+            const prefY = clamp(e.y + 58, ARENA.y + 62, ARENA.bottom - 180);
+            summonPos = this.findClearSpot(prefX, prefY, summonKind === 'sniper' ? 14 : 10, 12);
           }
           e.intent = {
             type: 'laser',
@@ -1451,7 +1492,9 @@ export class VectorSim {
             targetY: ray.endY,
             dirX: n.x,
             dirY: n.y,
+            tracking: true,
             summon: shouldSummon,
+            summonKind,
             summonPos,
           };
         }
@@ -1850,7 +1893,7 @@ export class VectorSim {
     if (hasMag) restRings.push({ kind: 'magnet', x: finalX, y: finalY, r: 165 });
     if (hasRep) restRings.push({ kind: 'repulse', x: finalX, y: finalY, r: hasMag ? 145 : 130 });
 
-    const restInDanger = this.isPointInEnemyDanger(finalX, finalY, hitTarget?.isLethal ? hitTarget.id : -1);
+    const safety = this.evaluateRestSafety(finalX, finalY, hitTarget?.isLethal ? hitTarget.id : -1);
 
     const ghostBumper =
       hasBumperWake && firstWallBounce
@@ -1871,7 +1914,9 @@ export class VectorSim {
       pedestalHit,
       boomArc,
       restRings,
-      restInDanger,
+      restInDanger: safety.inDanger,
+      restInCover: safety.inCover,
+      trackingLasers: safety.trackingLasers,
       ghostBumper,
       bankPulseMarks,
       endX: finalX,
@@ -1880,32 +1925,75 @@ export class VectorSim {
     };
   }
 
-  private isPointInEnemyDanger(px: number, py: number, ignoreEnemyId: number): boolean {
+  private evaluateRestSafety(
+    px: number,
+    py: number,
+    ignoreEnemyId: number
+  ): {
+    inDanger: boolean;
+    inCover: boolean;
+    trackingLasers: ShotPreview['trackingLasers'];
+  } {
+    let inDanger = false;
+    let inCover = false;
+    const trackingLasers: ShotPreview['trackingLasers'] = [];
+
     for (const e of this.enemies) {
       if (!e.alive || e.id === ignoreEnemyId || e.stunned || !e.intent) continue;
       const intent = e.intent;
-      if (intent.type === 'laser') {
-        if (pointToSegmentDist(px, py, e.x, e.y, intent.targetX, intent.targetY) <= this.player.r + 3) {
-          return true;
+      if (intent.type === 'solar_nova') {
+        if (this.isPointShieldedFromBoss(e, px, py)) {
+          inCover = true;
+        } else {
+          inDanger = true;
+        }
+      } else if (intent.type === 'laser') {
+        if (intent.tracking) {
+          const n = normalize(px - e.x, py - e.y);
+          const ray = this.castLaserRay(e.x, e.y, n.x, n.y, Math.max(64, n.d + 4), e.id);
+          const blocked = ray.dist < n.d - this.player.r * 0.5;
+          trackingLasers.push({
+            x1: e.x,
+            y1: e.y,
+            x2: blocked ? ray.endX : px,
+            y2: blocked ? ray.endY : py,
+            blocked,
+            hitsPlayer: !blocked,
+          });
+          if (blocked) inCover = true;
+          else inDanger = true;
+        } else if (pointToSegmentDist(px, py, e.x, e.y, intent.targetX, intent.targetY) <= this.player.r + 3) {
+          inDanger = true;
         }
       } else if (intent.type === 'radial' && intent.rays) {
         for (const ray of intent.rays) {
           if (pointToSegmentDist(px, py, e.x, e.y, ray.endX, ray.endY) <= this.player.r + 3) {
-            return true;
+            inDanger = true;
           }
         }
       } else if (intent.type === 'charge' || intent.type === 'boss_charge') {
         if (pointToSegmentDist(px, py, e.x, e.y, intent.targetX, intent.targetY) <= e.r + this.player.r + 2) {
-          return true;
+          inDanger = true;
+        }
+        if (intent.quakeR && dist(intent.targetX, intent.targetY, px, py) <= intent.quakeR + this.player.r) {
+          inDanger = true;
+        }
+        if (intent.overchargeR) {
+          for (const obs of this.obstacles) {
+            if (obs.kind === 'bumper' && dist(obs.x, obs.y, px, py) <= intent.overchargeR + this.player.r) {
+              inDanger = true;
+            }
+          }
         }
       } else if (intent.type === 'step') {
-        const stepDist = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
-        if (dist(e.x, e.y, px, py) <= stepDist + e.r + this.player.r + 4) {
-          return true;
+        const stepDist = e.kind === 'block' ? 64 : e.kind === 'splitter' ? 92 : e.isMini ? 82 : 118;
+        const reach = intent.quakeR ? stepDist + intent.quakeR + this.player.r : stepDist + e.r + this.player.r + 4;
+        if (dist(e.x, e.y, px, py) <= reach) {
+          inDanger = true;
         }
       }
     }
-    return false;
+    return { inDanger, inCover, trackingLasers };
   }
 
   private traceMirrorPreview(dirX: number, dirY: number, startSpeed: number): PreviewPoint[] {
@@ -3594,8 +3682,11 @@ export class VectorSim {
   private flushPendingMinis(): void {
     while (this.pendingMinis.length > 0) {
       const m = this.pendingMinis.shift()!;
-      const spot = this.findClearSpot(m.x, m.y, 10, 10);
-      const mini = this.createEnemy('stepper', spot.x, spot.y, 1, true);
+      const kind = m.kind ?? 'stepper';
+      const isMini = kind === 'stepper';
+      const r = isMini ? 10 : 14;
+      const spot = this.findClearSpot(m.x, m.y, r, 10);
+      const mini = this.createEnemy(kind, spot.x, spot.y, m.hp ?? 1, isMini);
       mini.vx = m.vx;
       mini.vy = m.vy;
       mini.squash = 0.35;
@@ -3836,7 +3927,7 @@ export class VectorSim {
 
     // Recompute every enemy's actual turn action from its POST-KNOCKBACK position (fixes stale-target teleport bug!)
     this.enemyTurnTimer = 0;
-    this.enemyTurnHurtDone = false;
+    this.enemyTurnDamageDone = 0;
     this.enemyActions = this.enemies.map((e) => {
       if (e.stunned) {
         const stunnedIntent: EnemyIntent = { type: 'stunned', targetX: e.x, targetY: e.y, dirX: 0, dirY: 0 };
@@ -3849,6 +3940,7 @@ export class VectorSim {
           targetY: e.y,
           intent: stunnedIntent,
           crashEnemyId: null,
+          pillarCrash: false,
           fired: false,
           hitChecked: false,
         };
@@ -3859,9 +3951,10 @@ export class VectorSim {
       let targetX = oldIntent.targetX;
       let targetY = oldIntent.targetY;
       let crashEnemyId: number | null = null;
+      let pillarCrash = false;
 
       if (oldIntent.type === 'step') {
-        const baseStep = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
+        const baseStep = e.kind === 'block' ? 64 : e.kind === 'splitter' ? 92 : e.isMini ? 82 : 118;
         const stepDist = baseStep + Math.min(125, overtime * 24);
         const n = normalize(this.player.x - e.x, this.player.y - e.y);
         const maxD = Math.min(stepDist, Math.max(0, n.d - (e.r + this.player.r - 2)));
@@ -3876,13 +3969,15 @@ export class VectorSim {
         targetY = safeT.y;
         intent = { ...oldIntent, dirX: n.x, dirY: n.y, targetX, targetY };
       } else if (oldIntent.type === 'charge' || oldIntent.type === 'boss_charge') {
-        const dashLen = oldIntent.dashLen ?? (e.kind === 'boss' ? 245 : 215);
+        const dashLen = oldIntent.dashLen ?? (e.kind === 'boss' ? 270 : 235);
         const ray = this.castLaserRay(e.x, e.y, oldIntent.dirX, oldIntent.dirY, dashLen, e.id);
         const stopD = Math.max(0, ray.dist - e.r);
         targetX = clamp(e.x + oldIntent.dirX * stopD, ARENA.x + e.r + 4, ARENA.right - e.r - 4);
         targetY = clamp(e.y + oldIntent.dirY * stopD, ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
         if (ray.blocker.kind === 'enemy' && ray.blocker.id !== null) {
           crashEnemyId = ray.blocker.id;
+        } else if (e.kind === 'boss' && ray.blocker.kind === 'pillar') {
+          pillarCrash = true;
         }
         intent = { ...oldIntent, targetX, targetY };
       }
@@ -3896,6 +3991,7 @@ export class VectorSim {
         targetY,
         intent,
         crashEnemyId,
+        pillarCrash,
         fired: false,
         hitChecked: false,
       };
@@ -3936,60 +4032,118 @@ export class VectorSim {
         this.checkEmberStepOnEnemy(e);
         if (e.alive && !act.hitChecked && dist(e.x, e.y, this.player.x, this.player.y) <= e.r + this.player.r + 8) {
           act.hitChecked = true;
-          this.damagePlayer();
+          this.damagePlayer(1);
           const n = normalize(e.x - this.player.x, e.y - this.player.y);
           e.x = clamp(this.player.x + n.x * (e.r + this.player.r + 14), ARENA.x + e.r + 4, ARENA.right - e.r - 4);
           e.y = clamp(this.player.y + n.y * (e.r + this.player.r + 14), ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
           act.targetX = e.x;
           act.targetY = e.y;
+        }
+        // Block living Quake Ring at end of step
+        if (e.alive && intent.quakeR && !act.fired && t >= 0.92) {
+          act.fired = true;
+          this.emit({ type: 'shockwave', x: e.x, y: e.y, r: intent.quakeR, color: '#4E5864', label: 'QUAKE!' });
+          if (dist(e.x, e.y, this.player.x, this.player.y) <= intent.quakeR + this.player.r) {
+            this.damagePlayer(1);
+          }
         }
       } else if (intent.type === 'charge' || intent.type === 'boss_charge') {
         e.x = lerp(act.startX, act.targetX, ease);
         e.y = lerp(act.startY, act.targetY, ease);
         this.checkEmberStepOnEnemy(e);
+        // Boss Bumper Overcharge burst!
+        if (e.alive && intent.overchargeR && !act.fired && t >= 0.45) {
+          act.fired = true;
+          for (const obs of this.obstacles) {
+            if (obs.kind !== 'bumper') continue;
+            obs.pulse = 1;
+            this.emit({ type: 'shockwave', x: obs.x, y: obs.y, r: intent.overchargeR, color: '#7A2418', label: 'ZAP!' });
+            if (dist(obs.x, obs.y, this.player.x, this.player.y) <= intent.overchargeR + this.player.r) {
+              this.damagePlayer(1);
+            }
+          }
+        }
         if (e.alive && !act.hitChecked && dist(e.x, e.y, this.player.x, this.player.y) <= e.r + this.player.r + 4) {
           act.hitChecked = true;
-          this.damagePlayer();
+          this.damagePlayer(1);
           const n = normalize(e.x - this.player.x, e.y - this.player.y);
           e.x = clamp(this.player.x + n.x * (e.r + this.player.r + 14), ARENA.x + e.r + 4, ARENA.right - e.r - 4);
           e.y = clamp(this.player.y + n.y * (e.r + this.player.r + 14), ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
           act.targetX = e.x;
           act.targetY = e.y;
         }
-        if (e.alive && act.crashEnemyId !== null && t >= 0.92 && !act.fired) {
-          act.fired = true;
-          const victim = this.enemies.find((x) => x.id === act.crashEnemyId && x.alive);
-          if (victim) {
+        if (e.alive && t >= 0.92) {
+          if (intent.type === 'charge' && intent.quakeR && !act.fired) {
+            act.fired = true;
+            this.emit({ type: 'shockwave', x: e.x, y: e.y, r: intent.quakeR, color: '#366899', label: 'SLAM!' });
+            if (dist(e.x, e.y, this.player.x, this.player.y) <= intent.quakeR + this.player.r) {
+              this.damagePlayer(1);
+            }
+            for (const victim of this.enemies) {
+              if (!victim.alive || victim.id === e.id) continue;
+              if (dist(e.x, e.y, victim.x, victim.y) <= intent.quakeR + victim.r) {
+                this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
+                this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
+              }
+            }
+          }
+          if (act.crashEnemyId !== null) {
+            const victim = this.enemies.find((x) => x.id === act.crashEnemyId && x.alive);
+            act.crashEnemyId = null;
+            if (victim) {
+              this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
+              this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
+            }
+          }
+          if (act.pillarCrash && e.kind === 'boss') {
+            act.pillarCrash = false;
+            this.emit({ type: 'shockwave', x: e.x, y: e.y, r: 66, color: '#E5A93B', label: 'PILLAR CRASH!' });
+            this.crackBossShield(e);
+            this.damageEnemy(e, 4, 'pillar_crash', 0, 0);
+          }
+        }
+      } else if (intent.type === 'solar_nova' && !act.fired && t >= 0.45) {
+        act.fired = true;
+        this.emit({ type: 'shockwave', x: e.x, y: e.y, r: 520, color: '#7A2418', label: 'SOLAR NOVA!' });
+        if (!this.isPointShieldedFromBoss(e, this.player.x, this.player.y)) {
+          this.damagePlayer(2);
+        }
+        // Friendly fire on exposed non-block minions!
+        for (const victim of this.enemies) {
+          if (!victim.alive || victim.id === e.id || victim.kind === 'block') continue;
+          if (!this.isPointShieldedFromBoss(e, victim.x, victim.y)) {
             this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
             this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
           }
         }
       } else if (intent.type === 'laser' && !act.fired && t >= 0.45) {
         act.fired = true;
-        const ray = this.castLaserRay(e.x, e.y, intent.dirX, intent.dirY, 640, e.id);
-        const hitP = rayCircleIntersect(e.x, e.y, intent.dirX, intent.dirY, this.player.x, this.player.y, this.player.r, ray.dist);
+        const aimDir = intent.tracking ? normalize(this.player.x - e.x, this.player.y - e.y) : { x: intent.dirX, y: intent.dirY };
+        const ray = this.castLaserRay(e.x, e.y, aimDir.x, aimDir.y, 640, e.id);
+        const hitP = rayCircleIntersect(e.x, e.y, aimDir.x, aimDir.y, this.player.x, this.player.y, this.player.r, ray.dist);
         this.emit({
           type: 'beam',
           x1: e.x,
           y1: e.y,
-          x2: hitP !== null ? e.x + intent.dirX * hitP : ray.endX,
-          y2: hitP !== null ? e.y + intent.dirY * hitP : ray.endY,
-          color: '#D95D39',
-          width: 7,
+          x2: hitP !== null ? e.x + aimDir.x * hitP : ray.endX,
+          y2: hitP !== null ? e.y + aimDir.y * hitP : ray.endY,
+          color: e.kind === 'boss' ? '#7A2418' : '#D95D39',
+          width: e.kind === 'boss' ? 9 : 7,
           isEnemy: true,
         });
         if (hitP !== null) {
-          this.damagePlayer();
+          this.damagePlayer(1);
         } else if (ray.blocker.kind === 'enemy' && ray.blocker.id !== null) {
           const victim = this.enemies.find((x) => x.id === ray.blocker.id && x.alive);
           if (victim) {
             this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
-            this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
+            this.damageEnemy(victim, 2, 'friendly_fire', 0, 0);
           }
         }
         if (e.kind === 'boss' && intent.summon) {
-          const sp = intent.summonPos ?? this.findClearSpot(e.x + (this.stageTurn % 2 === 0 ? -74 : 74), e.y + 54, 10, 12);
-          this.pendingMinis.push({ x: sp.x, y: sp.y, vx: 0, vy: 0 });
+          const kind = intent.summonKind ?? 'stepper';
+          const sp = intent.summonPos ?? this.findClearSpot(e.x + (this.stageTurn % 2 === 0 ? -74 : 74), e.y + 58, kind === 'sniper' ? 14 : 10, 12);
+          this.pendingMinis.push({ x: sp.x, y: sp.y, vx: 0, vy: 0, kind, hp: 2 });
         }
       } else if (intent.type === 'radial' && intent.rays && !act.fired && t >= 0.45) {
         act.fired = true;
@@ -4025,9 +4179,9 @@ export class VectorSim {
 
     if (t >= 1) {
       // Gentle overtime pulse past 14 turns (only emit when it actually triggers)
-      if (this.stageTurn >= OVERTIME_DAMAGE_TURN && this.livingEnemies().length > 0 && !this.enemyTurnHurtDone) {
+      if (this.stageTurn >= OVERTIME_DAMAGE_TURN && this.livingEnemies().length > 0 && this.enemyTurnDamageDone === 0) {
         this.emit({ type: 'overtime', x: this.player.x, y: this.player.y });
-        if (!this.cozy) this.damagePlayer();
+        if (!this.cozy) this.damagePlayer(1);
       }
 
       for (const e of this.enemies) {
@@ -4070,24 +4224,30 @@ export class VectorSim {
     }
   }
 
-  private damagePlayer(): void {
-    // Fairness cap: max 1 shield lost per enemy turn
-    if (this.enemyTurnHurtDone) return;
-    this.enemyTurnHurtDone = true;
+  private damagePlayer(amount = 1): void {
+    // Fairness cap: normal hits max 1/turn; Solar Nova (2) can upgrade a 1-dmg turn by the extra 1.
+    const remaining = amount - this.enemyTurnDamageDone;
+    if (remaining <= 0) return;
+    this.enemyTurnDamageDone = amount;
 
     let guardBlocked = false;
     let cozySaved = false;
+    let left = remaining;
 
-    if (this.tempShields > 0) {
-      this.tempShields--;
-      guardBlocked = true;
-    } else {
-      this.hp--;
+    if (this.tempShields > 0 && left > 0) {
+      const absorbed = Math.min(this.tempShields, left);
+      this.tempShields -= absorbed;
+      left -= absorbed;
+      guardBlocked = left === 0;
+    }
+
+    if (left > 0) {
+      this.hp -= left;
       if (this.cozy && this.hp < 1) {
         this.hp = 1;
         cozySaved = true;
       }
-      this.stats.damageTaken++;
+      this.stats.damageTaken += left;
     }
 
     this.player.hitFlash = 1;

@@ -54,11 +54,11 @@ export const VECTOR_META: GameMetadata = {
     { shape: 'player', color: PALETTE.sage, label: 'Striker', desc: 'Fast hits (410+ px/s) and any bank shot deal 2 dmg.' },
     { shape: 'pocket', color: PALETTE.voidWell, label: 'Void Pocket', desc: 'Instant KO on non-bosses; bosses take 3 dmg + crack 1 shield.' },
     { shape: 'circle', color: PALETTE.terra, label: 'Stepper', desc: 'Advances toward you each turn. Minis appear in warm coral.' },
-    { shape: 'square', color: PALETTE.stone, label: 'Block', desc: 'Heavy 4–6 HP living bumper that resists knockback.' },
-    { shape: 'triangle', color: PALETTE.cobalt, label: 'Charger', desc: 'Dashes along its telegraphed lane (friendly fire on crash!).' },
-    { shape: 'diamond', color: PALETTE.plum, label: 'Sniper', desc: 'Fires a beam with friendly fire & pillar cover.' },
+    { shape: 'square', color: PALETTE.stone, label: 'Block', desc: 'Heavy living bumper that triggers a 64px Quake after moving.' },
+    { shape: 'triangle', color: PALETTE.cobalt, label: 'Charger', desc: 'Dashes fast and blasts a 42px shockwave (friendly fire on crash!).' },
+    { shape: 'diamond', color: PALETTE.plum, label: 'Sniper', desc: 'Tracks your rest spot — block beams with pillars or other foes!' },
     { shape: 'octagon', color: PALETTE.ochre, label: 'Splitter', desc: 'Splits into 2 mini-steppers unless void-KO’d.' },
-    { shape: 'hexagon', color: PALETTE.boss, label: 'Hex Core', desc: 'Boss with 2 crackable orbiting shields & 3-phase cycle.' },
+    { shape: 'hexagon', color: PALETTE.boss, label: 'Hex Core', desc: 'Rules The Hex Vault: Solar Nova (hide behind pillars!), Bumper Overcharge & Tracking Laser.' },
     { shape: 'circle', color: PALETTE.rail, label: 'Bumper', desc: 'Elastic peg; slams hurt knocked foes.' },
     { shape: 'ring', color: PALETTE.sage, label: 'Chime Peg', desc: 'Pass-through bell that surges your speed & power.' },
     { shape: 'crystal', color: PALETTE.gold, label: 'Pop-Gem', desc: 'Bursts in a 74px shockwave & cracks nearby boss shields.' },
@@ -276,7 +276,7 @@ class VectorGame implements GamePrototype {
       }
     }
     if (this.sim.isBossStage()) {
-      this.stageBannerText = `STAGE ${this.sim.stage} • HEX CORE BOSS`;
+      this.stageBannerText = `STAGE ${this.sim.stage} • THE HEX VAULT`;
       this.stageBannerTimer = 1.65;
     } else {
       const route = VECTOR_ROUTE_MAP[this.sim.roomArchetype];
@@ -1265,6 +1265,26 @@ class VectorGame implements GamePrototype {
         ctx.lineTo(ARENA.cx + Math.cos(a) * (ringR + 6), cy + Math.sin(a) * (ringR + 6));
         ctx.stroke();
       }
+    } else if (arch === 'boss_vault') {
+      // Hexagonal Vault seal under top Boss dais + subtle pillar sanctuary brackets
+      ctx.strokeStyle = 'rgba(122, 36, 24, 0.22)';
+      ctx.lineWidth = 2;
+      roundedRectPath(ctx, ox + 14, oy + 14, aw - 28, ARENA.h - 28, 16);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(122, 36, 24, 0.16)';
+      ctx.lineWidth = 1.6;
+      drawPolygon(ctx, ARENA.cx, oy + 116, 62, 6, 0, undefined, 'rgba(122, 36, 24, 0.18)', 1.6, 0);
+      drawPolygon(ctx, ARENA.cx, oy + 116, 44, 6, Math.PI / 6, 'rgba(122, 36, 24, 0.04)', 'rgba(122, 36, 24, 0.14)', 1.2, 0);
+      ctx.strokeStyle = 'rgba(37, 122, 87, 0.18)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      for (const o of this.sim.obstacles) {
+        if (o.kind !== 'pillar') continue;
+        ctx.beginPath();
+        ctx.arc(o.x, o.y, o.r + 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
     } else {
       ctx.strokeStyle = 'rgba(30, 36, 43, 0.08)';
       ctx.lineWidth = 1.2;
@@ -1284,34 +1304,111 @@ class VectorGame implements GamePrototype {
     const py = this.sim.player.y;
     const pr = this.sim.player.r;
     const dashOffset = -this.sim.time * 26;
+    const pulse = 0.5 + 0.5 * Math.sin(this.sim.time * 5.2);
+
+    // Draw Solar Nova hazard wash & exact geometric shadow cones behind pillars/blocks FIRST
+    const novaBoss = this.sim.enemies.find((e) => e.alive && e.intent?.type === 'solar_nova');
+    if (novaBoss) {
+      ctx.save();
+      ctx.fillStyle = `rgba(122, 36, 24, ${0.11 + pulse * 0.06})`;
+      ctx.fillRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
+
+      // Radiating Nova warning rings from the Boss
+      ctx.strokeStyle = `rgba(122, 36, 24, ${0.22 + pulse * 0.14})`;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([8, 6]);
+      for (const rr of [90, 175, 265]) {
+        ctx.beginPath();
+        ctx.arc(novaBoss.x, novaBoss.y, rr + pulse * 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Carve out exact geometric safe shadow cones behind every pillar & living Block
+      const blockers = this.sim.getBossCoverBlockers();
+      const shadowLen = 680;
+      for (const b of blockers) {
+        const dx = b.x - novaBoss.x;
+        const dy = b.y - novaBoss.y;
+        const d = Math.hypot(dx, dy);
+        const padR = b.r + 2;
+        if (d <= padR + 2) continue;
+        const baseA = Math.atan2(dy, dx);
+        const halfA = Math.asin(clamp(padR / d, 0, 0.96));
+        const a1 = baseA - halfA;
+        const a2 = baseA + halfA;
+        const tanDist = Math.sqrt(Math.max(1, d * d - padR * padR));
+        const t1x = novaBoss.x + Math.cos(a1) * tanDist;
+        const t1y = novaBoss.y + Math.sin(a1) * tanDist;
+        const t2x = novaBoss.x + Math.cos(a2) * tanDist;
+        const t2y = novaBoss.y + Math.sin(a2) * tanDist;
+        const f1x = novaBoss.x + Math.cos(a1) * (tanDist + shadowLen);
+        const f1y = novaBoss.y + Math.sin(a1) * (tanDist + shadowLen);
+        const f2x = novaBoss.x + Math.cos(a2) * (tanDist + shadowLen);
+        const f2y = novaBoss.y + Math.sin(a2) * (tanDist + shadowLen);
+
+        ctx.beginPath();
+        ctx.moveTo(t1x, t1y);
+        ctx.lineTo(f1x, f1y);
+        ctx.lineTo(f2x, f2y);
+        ctx.lineTo(t2x, t2y);
+        ctx.closePath();
+        ctx.fillStyle = PALETTE.board;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(37, 122, 87, 0.62)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const midX = b.x + (dx / d) * (b.r + 28);
+        const midY = b.y + (dy / d) * (b.r + 28);
+        if (midX > ARENA.x + 22 && midX < ARENA.right - 22 && midY > ARENA.y + 22 && midY < ARENA.bottom - 22) {
+          drawFloatingPill(ctx, midX, midY, 'SAFE', PALETTE.sage, PALETTE.white, 7.5);
+        }
+      }
+
+      drawFloatingPill(ctx, novaBoss.x, novaBoss.y - novaBoss.r - 16, 'SOLAR NOVA • HIDE!', PALETTE.boss, PALETTE.white, 8.5);
+      ctx.restore();
+    }
 
     for (const e of this.sim.enemies) {
       if (!e.alive || !e.intent) continue;
       const intent = e.intent;
-      if (intent.type === 'stunned') continue;
+      if (intent.type === 'stunned' || intent.type === 'solar_nova') continue;
 
       ctx.save();
       if (intent.type === 'laser') {
-        ctx.strokeStyle = 'rgba(217, 93, 57, 0.62)';
-        ctx.lineWidth = 2.2;
+        const isBoss = e.kind === 'boss';
+        ctx.strokeStyle = isBoss ? 'rgba(122, 36, 24, 0.72)' : 'rgba(217, 93, 57, 0.64)';
+        ctx.lineWidth = isBoss ? 2.8 : 2.2;
         ctx.setLineDash([7, 5]);
         ctx.lineDashOffset = dashOffset;
         ctx.beginPath();
         ctx.moveTo(e.x, e.y);
         ctx.lineTo(intent.targetX, intent.targetY);
         ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Crosshair reticle when tracking lock-on is active
+        if (intent.tracking) {
+          ctx.strokeStyle = isBoss ? 'rgba(122, 36, 24, 0.68)' : 'rgba(137, 91, 135, 0.68)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(intent.targetX, intent.targetY, 7 + pulse * 2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
         // Boss summon telegraph ring
-        if (e.kind === 'boss' && intent.summon && intent.summonPos) {
+        if (isBoss && intent.summon && intent.summonPos) {
           const sp = intent.summonPos;
-          const pulse = 0.5 + 0.5 * Math.sin(this.sim.time * 6);
           ctx.setLineDash([3, 3]);
           ctx.strokeStyle = `rgba(217, 93, 57, ${0.45 + pulse * 0.35})`;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, 12 + pulse * 3, 0, Math.PI * 2);
           ctx.stroke();
-          drawFloatingPill(ctx, sp.x, sp.y - 18, '+MINI', PALETTE.terra, PALETTE.white, 7.5);
+          drawFloatingPill(ctx, sp.x, sp.y - 18, intent.summonKind === 'sniper' ? '+SNIPER' : '+MINI', PALETTE.terra, PALETTE.white, 7.5);
         }
       } else if (intent.type === 'radial' && intent.rays) {
         ctx.strokeStyle = 'rgba(122, 36, 24, 0.52)';
@@ -1325,8 +1422,8 @@ class VectorGame implements GamePrototype {
           ctx.stroke();
         }
       } else if (intent.type === 'charge' || intent.type === 'boss_charge') {
-        // Translucent charge corridor shading
-        ctx.strokeStyle = 'rgba(54, 104, 153, 0.14)';
+        const isBoss = intent.type === 'boss_charge';
+        ctx.strokeStyle = isBoss ? 'rgba(122, 36, 24, 0.14)' : 'rgba(54, 104, 153, 0.14)';
         ctx.lineWidth = e.r * 1.75;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -1334,7 +1431,7 @@ class VectorGame implements GamePrototype {
         ctx.lineTo(intent.targetX, intent.targetY);
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(54, 104, 153, 0.58)';
+        ctx.strokeStyle = isBoss ? 'rgba(122, 36, 24, 0.62)' : 'rgba(54, 104, 153, 0.58)';
         ctx.lineWidth = 2.4;
         ctx.setLineDash([7, 4]);
         ctx.lineDashOffset = dashOffset;
@@ -1343,10 +1440,37 @@ class VectorGame implements GamePrototype {
         ctx.lineTo(intent.targetX, intent.targetY);
         ctx.stroke();
         ctx.setLineDash([]);
-        drawArrow(ctx, e.x + intent.dirX * 16, e.y + intent.dirY * 16, intent.targetX, intent.targetY, 'rgba(54, 104, 153, 0.65)', 2, 7);
+        drawArrow(ctx, e.x + intent.dirX * 16, e.y + intent.dirY * 16, intent.targetX, intent.targetY, isBoss ? 'rgba(122, 36, 24, 0.7)' : 'rgba(54, 104, 153, 0.65)', 2, 7);
+
+        // Charger landing shockwave ring
+        if (intent.quakeR) {
+          ctx.strokeStyle = 'rgba(54, 104, 153, 0.42)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.arc(intent.targetX, intent.targetY, intent.quakeR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Boss Bumper Overcharge crimson danger rings around EVERY bumper!
+        if (intent.overchargeR) {
+          for (const obs of this.sim.obstacles) {
+            if (obs.kind !== 'bumper') continue;
+            ctx.fillStyle = `rgba(122, 36, 24, ${0.08 + pulse * 0.05})`;
+            ctx.beginPath();
+            ctx.arc(obs.x, obs.y, intent.overchargeR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(122, 36, 24, ${0.48 + pulse * 0.25})`;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([6, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            drawFloatingPill(ctx, obs.x, obs.y - obs.r - 12, 'ZAP!', PALETTE.boss, PALETTE.white, 7.5);
+          }
+        }
       } else if (intent.type === 'step') {
         const d = Math.hypot(intent.targetX - e.x, intent.targetY - e.y);
-        const threatening = Math.hypot(intent.targetX - px, intent.targetY - py) <= e.r + pr + 10;
+        const threatening = Math.hypot(intent.targetX - px, intent.targetY - py) <= (intent.quakeR ?? e.r) + pr + 10;
         if (d > 10) {
           drawArrow(
             ctx,
@@ -1358,6 +1482,15 @@ class VectorGame implements GamePrototype {
             threatening ? 2.4 : 1.8,
             threatening ? 7.5 : 6
           );
+        }
+        // Block Quake ring preview at step destination
+        if (intent.quakeR) {
+          ctx.strokeStyle = 'rgba(78, 88, 100, 0.34)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.arc(intent.targetX, intent.targetY, intent.quakeR, 0, Math.PI * 2);
+          ctx.stroke();
         }
       }
       ctx.restore();
@@ -1582,16 +1715,42 @@ class VectorGame implements GamePrototype {
       ctx.restore();
     }
 
-    // Predicted resting spot + danger warning
+    // Live tracking laser previews toward predicted resting spot
+    for (const tl of preview.trackingLasers) {
+      ctx.save();
+      ctx.strokeStyle = tl.blocked ? 'rgba(37, 122, 87, 0.55)' : 'rgba(217, 93, 57, 0.72)';
+      ctx.lineWidth = tl.blocked ? 1.8 : 2.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(tl.x1, tl.y1);
+      ctx.lineTo(tl.x2, tl.y2);
+      ctx.stroke();
+      if (tl.blocked) {
+        ctx.beginPath();
+        ctx.arc(tl.x2, tl.y2, 3.8, 0, Math.PI * 2);
+        ctx.fillStyle = PALETTE.sage;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Predicted resting spot + danger / cover warning
+    const novaActive = this.sim.enemies.some((e) => e.alive && e.intent?.type === 'solar_nova');
     ctx.save();
     ctx.beginPath();
-    ctx.arc(preview.endX, preview.endY, preview.restInDanger ? p.r + 3 : 4.5, 0, Math.PI * 2);
+    ctx.arc(preview.endX, preview.endY, preview.restInDanger || preview.restInCover ? p.r + 3 : 4.5, 0, Math.PI * 2);
     if (preview.restInDanger) {
       ctx.strokeStyle = PALETTE.terra;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.4;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
-      drawFloatingPill(ctx, preview.endX, preview.endY + p.r + 14, 'DANGER', PALETTE.terra, PALETTE.white, 7.5);
+      drawFloatingPill(ctx, preview.endX, preview.endY + p.r + 14, novaActive ? 'HIDE!' : 'DANGER', novaActive ? PALETTE.boss : PALETTE.terra, PALETTE.white, 7.5);
+    } else if (preview.restInCover) {
+      ctx.strokeStyle = PALETTE.sage;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      drawFloatingPill(ctx, preview.endX, preview.endY + p.r + 14, 'COVER!', PALETTE.sage, PALETTE.white, 7.5);
     } else {
       ctx.fillStyle = 'rgba(30, 36, 43, 0.16)';
       ctx.fill();
