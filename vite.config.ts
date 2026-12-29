@@ -11,13 +11,13 @@ export default defineConfig({
     target: 'es2022',
     minify: 'esbuild',
     rollupOptions: {
-      input: 'lab-app.html',
+      input: 'app.html',
     },
   },
   server: {
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
-    open: '/lab-app.html',
+    open: '/app.html',
   },
 });

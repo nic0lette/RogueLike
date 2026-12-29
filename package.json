@@ -1,14 +1,14 @@
 {
   "name": "roguelike-lab",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Unthemed, mobile-first chill roguelike gameplay lab featuring 6 playable prototypes.",
+  "description": "Four consolidated, unthemed, mobile-first chill roguelike prototypes (VECTOR, GLIDE, CASCADE, LOOP) sharing the Tactile Ceramic Ink design system.",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",
     "build:single": "tsc --noEmit && SINGLE_FILE=1 vite build",
-    "build:pages": "tsc --noEmit && SINGLE_FILE=1 vite build && mkdir -p prototypes/lab && cp dist-single/lab-app.html prototypes/lab/index.html",
+    "build:pages": "tsc --noEmit && SINGLE_FILE=1 vite build && cp dist-single/app.html index.html",
     "test:sim": "tsx scripts/simulate.ts"
   },
   "devDependencies": {

@@ -1,77 +1,100 @@
 {
-  "generatedAt": "2026-12-27T14:21:49.096Z",
+  "timestamp": "2026-12-29T15:02:08.697Z",
+  "seedsPerGame": 150,
+  "upgradeChecks": {
+    "vector": {
+      "total": 24,
+      "passed": 24,
+      "failures": []
+    },
+    "glide": {
+      "total": 18,
+      "passed": 18,
+      "failures": []
+    },
+    "cascade": {
+      "total": 24,
+      "passed": 24,
+      "failures": []
+    },
+    "loop": {
+      "total": 20,
+      "passed": 20,
+      "failures": []
+    }
+  },
   "results": [
     {
-      "prototype": "vector",
-      "seeds": 500,
-      "random": {
-        "winRate": 0.326,
-        "avgStages": 4.73,
-        "avgTurns": 52.11,
-        "avgModTriggersPerTurn": 1.43,
-        "maxChain": 33,
-        "crashes": 0,
-        "softlocks": 0
-      },
-      "smart": {
-        "winRate": 1,
-        "avgStages": 7,
-        "avgTurns": 18.26,
-        "avgModTriggersPerTurn": 4,
-        "maxChain": 39,
-        "crashes": 0,
-        "softlocks": 0,
-        "uniqueWinningMods": 24
-      },
-      "elapsedMs": 115002
+      "game": "vector",
+      "seeds": 150,
+      "randomWinRate": 0.02,
+      "smartWinRate": 0.807,
+      "skillDelta": 0.787,
+      "avgTurnsSmart": 38.8,
+      "avgStageSmart": 6.96,
+      "modTriggersPerTurn": 2.56,
+      "maxChain": 32,
+      "uniqueWinningMods": 24,
+      "totalMods": 24,
+      "crashes": 0,
+      "softlocks": 0,
+      "maxShotSeconds": 5,
+      "warnings": [],
+      "elapsedMs": 36547
     },
     {
-      "prototype": "slide",
-      "seeds": 300,
-      "random": {
-        "winRate": 0,
-        "avgStages": 2.1,
-        "avgTurns": 23.08,
-        "avgModTriggersPerTurn": 0.486,
-        "maxChain": 7,
-        "crashes": 0,
-        "softlocks": 0
-      },
-      "smart": {
-        "winRate": 0.8567,
-        "avgStages": 5.9,
-        "avgTurns": 46.8,
-        "avgModTriggersPerTurn": 1.077,
-        "maxChain": 8,
-        "crashes": 0,
-        "softlocks": 0,
-        "uniqueWinningMods": 18
-      },
-      "elapsedMs": 1048
+      "game": "glide",
+      "seeds": 150,
+      "randomWinRate": 0.02,
+      "smartWinRate": 0.94,
+      "skillDelta": 0.9199999999999999,
+      "avgTurnsSmart": 59.89333333333333,
+      "avgStageSmart": 5.793333333333333,
+      "modTriggersPerTurn": 1.0516473731077471,
+      "maxChain": 9,
+      "uniqueWinningMods": 18,
+      "totalMods": 18,
+      "crashes": 0,
+      "softlocks": 0,
+      "unreachableRooms": 0,
+      "previewParityErrors": 0,
+      "warnings": [],
+      "elapsedMs": 6784
     },
     {
-      "prototype": "cascade",
-      "seeds": 300,
-      "random": {
-        "winRate": 0,
-        "avgStages": 2.34,
-        "avgTurns": 26.3,
-        "avgModTriggersPerTurn": 0.24,
-        "maxChain": 9,
-        "crashes": 0,
-        "softlocks": 0
-      },
-      "smart": {
-        "winRate": 0.897,
-        "avgStages": 6.72,
-        "avgTurns": 27.8,
-        "avgModTriggersPerTurn": 5.44,
-        "maxChain": 12,
-        "crashes": 0,
-        "softlocks": 0,
-        "uniqueWinningMods": 24
-      },
-      "elapsedMs": 2421
+      "game": "cascade",
+      "seeds": 150,
+      "randomWinRate": 0,
+      "smartWinRate": 0.887,
+      "skillDelta": 0.887,
+      "avgTurnsSmart": 25.7,
+      "avgStageSmart": 6.83,
+      "modTriggersPerTurn": 7.38,
+      "maxChain": 11,
+      "uniqueWinningMods": 24,
+      "totalMods": 24,
+      "crashes": 0,
+      "softlocks": 0,
+      "warnings": [],
+      "elapsedMs": 5228
+    },
+    {
+      "game": "loop",
+      "seeds": 150,
+      "randomWinRate": 0.14,
+      "smartWinRate": 0.94,
+      "skillDelta": 0.7999999999999999,
+      "avgTurnsSmart": 33.9,
+      "avgStageSmart": 5.986666666666666,
+      "modTriggersPerTurn": 1.3075712881022616,
+      "maxChain": 19,
+      "uniqueWinningMods": 20,
+      "totalMods": 20,
+      "crashes": 0,
+      "softlocks": 0,
+      "displacementBugFixed": true,
+      "warnings": [],
+      "elapsedMs": 639
     }
   ]
 }

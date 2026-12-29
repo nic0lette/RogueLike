@@ -1,101 +1,47 @@
-# Roguelike Prototype Lab — Playtest & Experiment Report
+# Roguelike Lab — Consolidation & Simulation Report
 
-**Goal:** Find genuinely fun, **chill, relaxing, low-mental-load ("zen") 5–15 minute workday-break roguelikes** — mobile-web first, unthemed abstract aesthetic, seeded procgen, permadeath, and **100% horizontal upgrades** (no `+10% dmg` / `+2 HP` stat sticks).
-
----
-
-## 1. What We Built & Tested
-
-Three distinct core loops sharing a warm-paper tabletop design system (`shared/theme.css`), Mulberry32 PRNG (`shared/prng.js`), pentatonic marimba/kalimba Web Audio foley (`shared/audio.js`), and shared HUD/Draft/Summary components (`shared/ui.js`):
-
-1. **VECTOR (Slingshot Ricochet Roguelike)** — Pull anywhere to aim bank shots, bounce off walls/pegs, trigger physics toys, knock pieces into void pockets.
-2. **CASCADE (Spatial Domino-Circuit Relay)** — Draft geometric tiles & relics, preview glowing pulse webs, tap to ripple ascending pentatonic chains.
-3. **SLIDE (5×5 Kinetic Push Grid)** — Tap/swipe to shove enemies into walls, void pits, ice wakes, spring pads, and each other's telegraphed attacks.
+Consolidated 6 overlapping prototypes (plus 1 unmounted prototype `src/games/drift/`) into **4 distinct, polished, zero-timer mobile-web roguelikes** sharing one **TypeScript + Vite** architecture and the **Tactile Ceramic Ink** visual language.
 
 ---
 
-## 2. Simulation Progression (Baseline → Zen-Tuned → Final v2)
+## 1. Consolidation Decisions
 
-### Initial Baseline (80 seeds, pre-zen pivot)
-
-| Prototype | Random Win | Smart Win | Avg Turns (Smart) | Avg Stage (Smart) | Mod Trig/Turn | Max Chain | Crashes/Softlocks |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **VECTOR** | 6.3% | 100.0% | 23.2 | 7.00 | 2.63 | 20 | 4 |
-| **SLIDE** | 0.0% | 10.0% | 152.2 | 4.59 | 0.28 | 11 | 45 |
-| **CASCADE** | 0.0% | 37.5% | 21.3 | 5.40 | 4.38 | 9 | 0 |
-
-### Final Benchmark (2,200 total runs: 500 Vector / 300 Slide / 300 Cascade × 2 bots)
-
-| Prototype | Seeds | Random Win (Avg Stage) | Smart Win | Skill Delta | Avg Turns (Smart) | Mod Trig/Turn | Max Chain | Unique Win Mods | Crashes/Softlocks |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **VECTOR v2** | 500 | **32.6%** (`4.73`) | **100.0%** | +67.4% | **18.3** | **4.00** | **39** | **24/24** | **0** |
-| **SLIDE** | 300 | 0.0% (`2.10`) | 85.7% | +85.7% | 46.8 | 1.08 | 8 | **18/18** | **0** |
-| **CASCADE** | 300 | 0.0% (`2.34`) | 89.7% | +89.7% | 27.8 | **5.44** | 12 | **24/24** | **0** |
-
-*Every single upgrade across all three games (`66/66` unique horizontal mods) contributed to winning runs with zero crashes and zero softlocks.*
+| Original Prototypes | Outcome | Key Changes |
+|---|---|---|
+| **VECTOR v2** (`prototypes/vector/`) + **SLING** (`src/games/sling/`) | **→ `VECTOR`** (`src/games/vector/`) | Combined VECTOR v2's corner pockets, domino collisions, Chime Pegs, Boost Lanes, 5 archetypes, Cozy, and Encore with SLING's real-time substepped loop (`SUBSTEPS = 4`), `3.5s` soft brake / `5.0s` shot cap, mass-differentiated `Block`, Pop-Gems, orbiting Boss shields + player-tracking eyes, max-1-shield/turn fairness, Hitstop/squash-stretch, and 6 SLING mod imports (`24` mods total). |
+| **GLIDE** (`src/games/slide/`) + **SLIDE** (`prototypes/slide/`) + **DRIFT** pop crystals | **→ `GLIDE`** (`src/games/glide/`) | Kept GLIDE's iconic 6×6 full-board momentum slide, No-Sink-Trap Slide-Graph generator, and 2×2 Monolith Boss; added SLIDE's exact trajectory/outcome previews (`100%` parity), systemic friendly fire, baseline 3+ tile slam shoves, Void Pits, Wait-Pulse mods (`WAIT` → ochre `PULSE`), turn-1 starter mod, Route Picker, Cozy Mode, full-board Overtime escalation (turn 56), and DRIFT's Volatile Pop Crystals (`18` mods total). |
+| **CASCADE** (`prototypes/cascade/`) | **→ `CASCADE`** (`src/games/cascade/`) | Ported to TS core and fixed pre-animation state snap (now renders wave-by-wave from `snapshotBefore` with lerped `tileMove` and no 1.2s hard cut), `SPLITTER`+`DECAY_BURST` stacking (8-way 3-dmg Superburst), `ECHO_SEED` false triggers + EoT preview, `NOVA_RING` buff (`dur 4, +1 dmg`), directional `GRAVITY_SHIFT` preview picker, Reflector & Linked Seals, `trim_tune` bag trimming, Cozy, and Encore (`24` mods total). |
+| **LOOP** (`src/games/loop/`) | **→ `LOOP`** (`src/games/loop/`) | Fixed critical stale-intent displacement bug (pulls/knockbacks now persist permanently across enemy turns), fixed `RUBBER_BAND` & `CUT_THROUGH` free stroke-cancels, fixed `CHAIN_FUSE` 3-hop cascades, removed double upgrade audio, added `220ms` staged turn beat, near-tip low-ink warning arc, Stone Pillars, Chime Pegs, Cozy, Encore, Route Picker, and 8 new horizontal ink toys (`20` mods total). |
+| **DRIFT** (`src/games/drift/`) | **Removed** (Pop Crystal concept moved into `GLIDE`) | Unmounted real-time auto-shooter removed during cleanup to keep the repo focused on the 4 turn-based/physics tabletop roguelikes. |
 
 ---
 
-## 3. Game Design Critic Scorecard (1–10, Workday-Break Zen Lens)
+## 2. Final Benchmark (1,200 Total Runs — 150 Seeds × 2 Bots × 4 Games)
 
-| Criterion | **VECTOR** | **CASCADE** | **SLIDE** |
-|---|---:|---:|---:|
-| Zen / Low-Mental-Load | **9.5** | 8.0 | 5.5 |
-| One-Thumb Mobile Ergonomics | **9.5** | 8.5 | 8.0 |
-| Horizontal Upgrade Toy-Factor | 8.5 | **9.5** | 7.5 |
-| Replayability & 5–15 Min Pacing | 7.5 → **9.0 (v2)** | 8.5 | 6.0 |
-| Theme Adaptability | **10.0** | 8.5 | 8.0 |
-| **Overall Fit** | **#1 — 9.0** | **#2 — 8.6** | **#3 — 7.0** |
+Run via `npm run test:sim -- --seeds=150` (telemetry saved to `sim-results.json`):
 
-### Why **VECTOR** Won
-- **2-second pick-up, zero rules text required** during play — pull anywhere, watch the live dotted bank preview, release, hear the pentatonic clink symphony.
-- **Even absent-minded play feels great:** after v2, even a completely random bot cruises to **Stage 4.73** on average and wins **32.6%** of runs with chains up to `33` (`39` smart!).
-- **Lowest cognitive load of the three:** CASCADE asks you to scan board countdowns & durability dots; SLIDE asks you to track enemy counter-moves & grid lanes.
+| Game | Seeds | Random Win | Smart Win | Skill Delta | Avg Turns | Avg Stage | Mod Trig/Turn | Max Chain | Win Mods | Upgrades | Crashes/Soft |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **VECTOR** | 150 | 2.0% | **80.7%** | +78.7% | 38.8 | 6.96 | 2.56 | **32** | **24/24** | **24/24** | **0/0** |
+| **GLIDE** | 150 | 2.0% | **94.0%** | +92.0% | 59.9 | 5.79 | 1.05 | 9 | **18/18** | **18/18** | **0/0** |
+| **CASCADE** | 150 | 0.0% | **88.7%** | +88.7% | 25.7 | 6.83 | **7.38** | 11 | **24/24** | **24/24** | **0/0** |
+| **LOOP** | 150 | 14.0% | **94.0%** | +80.0% | 33.9 | 5.99 | 1.31 | 19 | **20/20** | **20/20** | **0/0** |
 
----
-
-## 4. What Changed in VECTOR v2 ("Zen Toy-Box")
-
-1. **Horizontal Mods `18 → 24`:** Added `RICOCHET_ECHO`, `PINATA_SPLIT`, `SLINGSHOT_TETHER`, `BOOMERANG_REST`, `WALL_MAGNET`, and `DRAFTING_WAKE` — all zero stat sticks, driving `avgModTriggersPerTurn` from `2.63 → 4.00` and `maxChain` from `20 → 39`.
-2. **5 Arena Archetypes + Cozy Route Picker:** `Bumper Pinball`, `Twin Pockets`, `Bank Alley`, `Orbital Ring`, and `Chime Gallery` chosen between stages.
-3. **Interactive Arena Toys:** Pass-through **Chime Pegs** (pentatonic bells + gentle speed refresh), directional **Boost Lanes**, and optional **Bonus Toy Pedestals** (`+1` temp Guard).
-4. **Full Toy-Effect Aim Preview:** Ghost rest ring (`MAGNETIC_REST`/`REPULSOR_HALO`), ghost bounce bumper (`BUMPER_WAKE`), bounce pulse ticks (`BANK_PULSE`), and static trail shimmer (`STATIC_TRAIL`).
-5. **Cozy Mode & Encore (Endless):** Optional no-fail **Cozy** toggle in the status strip (persisted in `localStorage`) + **`Encore →`** after Stage 7 Victory + one-tap **Copy Seed** on run summary.
-
-### Runner-Up Polish Fixes Applied
-- **CASCADE:** Deduplicated preview `SHATTER!` badges (`×N • K KO` on placed tile, golden `SHATTER!` kept on target Threat), replaced gold `×N` hand hints with distinct cobalt `C{n}` pills, suppressed overlapping `-${dmg}` floats on kills, softened countdown breathing rings, and added a gentle golden "Best glow" socket hint.
-- **SLIDE:** Added pure `previewShovePath` + full visual landing previews across Ice, Springs, Corner Wrap, Void Pits (`KO`), and slams (`SLAM`) (177/177 parity checks vs `applyAction`), switched HUD Restart to roll a fresh seed, and added a gentle turn-36 overtime ring that eliminated all stall softlocks (verified `0/1000`).
-- **Shared / Hub:** Fixed `.hud-metric-pill` wrapping (`BEST ×N` stays on 1 line at `390×844`), fixed SLIDE card copy (`8 Rooms → 6 Stages`), and added inline SVG favicons to every page.
+### Verified Invariants
+- **86 / 86** horizontal upgrade unit checks pass (`24 VECTOR + 18 GLIDE + 24 CASCADE + 20 LOOP`).
+- **86 / 86** unique upgrades appear in winning smart-bot runs.
+- **0 crashes, 0 NaN states, 0 softlocks** across all 1,200 runs (including fixing GLIDE's single initial inner-ring stall by escalating Overtime Ring from outer ring at turn 36 to full-board at turn 56).
+- **VECTOR**: `maxShotSeconds <= 5.0` (hard cap respected).
+- **GLIDE**: `unreachableRooms === 0`, `previewParityErrors === 0` (`100%` exact slide preview parity).
+- **CASCADE**: `SPLITTER` + `DECAY_BURST` verified to fire 8-way 3-dmg Superburst; `ECHO_SEED` verified zero false triggers; `NOVA_RING` !== `FREEZE_RING`.
+- **LOOP**: `displacementBugFixed === true`, `RUBBER_BAND` & `CUT_THROUGH` free abort verified, `CHAIN_FUSE` 3-hop chain verified.
 
 ---
 
-## 5. Browser Verification Findings
+## 3. Unified Visual System & Offline Bundle
 
-Verified cleanly with **zero console errors** and **zero horizontal/vertical clipping**:
-- Live Lab server (`390×844` mobile portrait): Hub, VECTOR v2 (`COZY` toggle, aim preview, Chime Pegs, Boost Lane, Mod Draft, Route Choice), CASCADE (`C{n}` pills, `1 KO` summary, single-line `BEST ×2`), SLIDE (live shove `KO` preview, fresh-seed restart).
-- Self-contained offline bundle (`roguelike-lab.html`, `616 KB`, `1280×800` desktop): Zero external URLs, zero console errors, all 3 games load smoothly inside the centered phone frame and return cleanly to the Lab hub.
-
----
-
-## 6. Theme Ideas Each Prototype Naturally Unlocks
-
-Since all three are 100% unthemed right now, pick the theme that matches whichever loop felt best during your workday break:
-
-### **VECTOR** *(10/10 adaptability)*
-1. **Zen Garden / River Stones** — smooth pebbles clacking across raked sand, bamboo chime pegs, mossy koi pockets.
-2. **Wooden Tabletop Crokinole** — warm varnished wood discs, brass pegs, gentle acoustic marimba clicks.
-3. **Celadon Teahouse / Ceramic Bowls** — glazed porcelain tokens gliding on linen, porcelain clinks.
-4. **Constellation Chimes** — drifting brass stars pinging harmonic bells across a warm star-chart parchment.
-5. **Clockwork Music Box / Terrarium Pinball** — miniature marbles waking moss springs and brass chimes.
-
-### **CASCADE** *(9.5/10 synergy ceiling)*
-1. **Stained-Glass Lantern Courtyard** — lighting geometric tiles sends warm ripples across neighboring lanterns.
-2. **Botanical Conservatory** — placing seed tiles blooms adjacent flower circuits before dusk.
-3. **Soundboard / Step Sequencer** — each relay tile plays a voice in a cozy ambient loop.
-4. **Kintsugi Ceramic Mosaic** — golden seams connect cracked pottery tiles into glowing patterns.
-
-### **SLIDE** *(8/10 adaptability)*
-1. **Curl & Sweep / Ice Pond** — sliding stones across a frozen garden pond between lantern pillars.
-2. **Miniature Sumo / Paper Automata** — folding-paper robots bumping each other off a tabletop ring.
-3. **Harbor Tugboats** — gentle wooden boats nudging barges across locks and whirlpools.
-4. **Magnet Workshop** — repulsing brass pucks across copper coils and bumper blocks.
+- **Tactile Ceramic Ink** (`src/styles.css`, `src/core/palette.ts`, `src/ui/icons.ts`, `src/ui/shell.ts`):
+  - Blends warm paper `#F6F2EA` + SVG grain + 3D bottom-lip shadows + monospace tags/seeds + synergy-highlighted drafts + Route Picker + Mod Inspector with crisp `#1E242B` ink-outlined canvas pieces, solid accent icon boxes, bottom-sheet modals, `?` Help & Shape Legend drawer, and centralized `Hitstop` / `ScreenShake` / `ParticleSystem`.
+- **Single-File Output (`npm run build:pages`)**:
+  - `tsc --noEmit` passes with **0 errors**.
+  - Built self-contained `index.html`: **378 KB** (**114 KB gzipped**), zero external fonts or scripts.

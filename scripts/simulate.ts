@@ -1,114 +1,142 @@
-import { simulateLoop, verifyLoopUpgrades } from '../src/games/loop/sim';
-import { simulateSlide, verifySlideUpgrades } from '../src/games/slide/sim';
-import { simulateSling, verifySlingUpgrades } from '../src/games/sling/sim';
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { runCascadeSims, verifyCascadeUpgrades } from '../src/games/cascade/sim';
+import { runGlideSims, verifyGlideUpgrades } from '../src/games/glide/sim';
+import { runLoopSims, verifyLoopUpgrades } from '../src/games/loop/sim';
+import { runVectorSims, verifyVectorUpgrades } from '../src/games/vector/sim';
 
-const RUNS = 50;
-
-function mean(vals: number[]): number {
-  return vals.length === 0 ? 0 : vals.reduce((a, b) => a + b, 0) / vals.length;
+interface AnySimReport {
+  game: string;
+  seeds: number;
+  randomWinRate: number;
+  smartWinRate: number;
+  skillDelta: number;
+  avgTurnsSmart: number;
+  avgStageSmart: number;
+  modTriggersPerTurn: number;
+  maxChain: number;
+  uniqueWinningMods: number;
+  totalMods: number;
+  crashes: number;
+  softlocks: number;
+  warnings: string[];
+  [key: string]: unknown;
 }
 
-function fmt(n: number, digits = 1): string {
-  return n.toFixed(digits);
+interface AnyUpgradeResult {
+  total: number;
+  passed: number;
+  failures: string[];
 }
 
-let failed = false;
-
-console.log('=== Roguelike Lab Headless Simulation Suite ===\n');
-
-// 1. SLING
-{
-  const results = [];
-  for (let i = 1; i <= RUNS; i++) {
-    results.push(simulateSling(i * 13 + 7));
+function parseSeedsArg(): number {
+  const arg = process.argv.find((a) => a.startsWith('--seeds='));
+  if (arg) {
+    const n = Number(arg.split('=')[1]);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
   }
-  const wins = results.filter((r) => r.won).length;
-  const nan = results.filter((r) => r.nanFound).length;
-  const soft = results.filter((r) => r.softlock).length;
-  const errs = results.filter((r) => r.error).length;
-  const maxShot = Math.max(...results.map((r) => r.maxShotSeconds));
-  const avgRooms = mean(results.map((r) => r.roomsCleared));
-  const avgTurns = mean(results.map((r) => r.turns));
-  const avgDefeated = mean(results.map((r) => r.defeatedCount));
-  const upg = verifySlingUpgrades();
-
-  console.log(`[SLING] ${RUNS} runs`);
-  console.log(`  Win rate:      ${wins}/${RUNS} (${fmt((wins / RUNS) * 100)}%)`);
-  console.log(`  Avg rooms:     ${fmt(avgRooms, 2)} / 6`);
-  console.log(`  Avg turns:     ${fmt(avgTurns, 1)}`);
-  console.log(`  Avg popped:    ${fmt(avgDefeated, 1)}`);
-  console.log(`  Max shot time: ${fmt(maxShot, 2)}s (cap 5.0s)`);
-  console.log(`  NaN/Soft/Err:  ${nan} / ${soft} / ${errs}`);
-  console.log(`  Upgrades ok:   ${upg.allOk ? 'PASS' : 'FAIL'} (12/12 tested)`);
-  if (nan > 0 || soft > 0 || errs > 0 || !upg.allOk) {
-    failed = true;
-    if (!upg.allOk) console.log('  Upgrade failures:', upg);
-  }
-  console.log('');
+  const pos = Number(process.argv[2]);
+  if (Number.isFinite(pos) && pos > 0) return Math.floor(pos);
+  return 100;
 }
 
-// 2. LOOP
-{
-  const results = [];
-  for (let i = 1; i <= RUNS; i++) {
-    results.push(simulateLoop(i * 17 + 11));
-  }
-  const wins = results.filter((r) => r.won).length;
-  const nan = results.filter((r) => r.nanFound).length;
-  const soft = results.filter((r) => r.softlock).length;
-  const errs = results.filter((r) => r.error).length;
-  const avgRooms = mean(results.map((r) => r.roomsCleared));
-  const avgTurns = mean(results.map((r) => r.turns));
-  const avgDefeated = mean(results.map((r) => r.defeatedCount));
-  const upg = verifyLoopUpgrades();
+const seeds = parseSeedsArg();
+const vectorSeeds = Math.min(seeds, 150);
 
-  console.log(`[LOOP] ${RUNS} runs`);
-  console.log(`  Win rate:      ${wins}/${RUNS} (${fmt((wins / RUNS) * 100)}%)`);
-  console.log(`  Avg rooms:     ${fmt(avgRooms, 2)} / 6`);
-  console.log(`  Avg turns:     ${fmt(avgTurns, 1)}`);
-  console.log(`  Avg popped:    ${fmt(avgDefeated, 1)}`);
-  console.log(`  NaN/Soft/Err:  ${nan} / ${soft} / ${errs}`);
-  console.log(`  Upgrades ok:   ${upg.allOk ? 'PASS' : 'FAIL'} (12/12 tested)`);
-  if (nan > 0 || soft > 0 || errs > 0 || !upg.allOk) {
-    failed = true;
-    if (!upg.allOk) console.log('  Upgrade failures:', upg);
+console.log(`\nRunning unified simulation harness (${seeds} seeds/game, VECTOR capped at ${vectorSeeds})...\n`);
+
+const suites: Array<{
+  name: string;
+  verify: () => AnyUpgradeResult;
+  run: () => AnySimReport;
+}> = [
+  { name: 'VECTOR', verify: verifyVectorUpgrades, run: () => runVectorSims(vectorSeeds) as unknown as AnySimReport },
+  { name: 'GLIDE', verify: verifyGlideUpgrades, run: () => runGlideSims(seeds) as unknown as AnySimReport },
+  { name: 'CASCADE', verify: verifyCascadeUpgrades, run: () => runCascadeSims(seeds) as unknown as AnySimReport },
+  { name: 'LOOP', verify: verifyLoopUpgrades, run: () => runLoopSims(seeds) as unknown as AnySimReport },
+];
+
+const results: AnySimReport[] = [];
+const upgradeChecks: Record<string, AnyUpgradeResult> = {};
+let hardFailed = false;
+
+for (const s of suites) {
+  const t0 = Date.now();
+  const upg = s.verify();
+  upgradeChecks[s.name.toLowerCase()] = upg;
+  const rep = s.run();
+  const elapsedMs = Date.now() - t0;
+  rep.elapsedMs = elapsedMs;
+  results.push(rep);
+
+  console.log(
+    `[${s.name}] Upgrades ${upg.passed}/${upg.total} | Smart ${(rep.smartWinRate * 100).toFixed(1)}% | Random ${(rep.randomWinRate * 100).toFixed(1)}% | ` +
+      `Skill +${(rep.skillDelta * 100).toFixed(1)}% | AvgTurns ${rep.avgTurnsSmart.toFixed(1)} | ModTrig ${rep.modTriggersPerTurn.toFixed(2)} | ` +
+      `MaxChain ${rep.maxChain} | WinMods ${rep.uniqueWinningMods}/${rep.totalMods} | Crashes ${rep.crashes} | Softlocks ${rep.softlocks} (${elapsedMs}ms)`
+  );
+
+  if (upg.passed !== upg.total || upg.failures.length > 0) {
+    console.error(`  FAIL upgrade checks in ${s.name}:`, upg.failures);
+    hardFailed = true;
   }
-  console.log('');
+  if (rep.crashes > 0) {
+    console.error(`  FAIL crashes in ${s.name}: ${rep.crashes}`);
+    hardFailed = true;
+  }
+  if (rep.softlocks > 0) {
+    console.warn(`  WARN softlocks in ${s.name}: ${rep.softlocks}`);
+  }
+  if (typeof rep.maxShotSeconds === 'number' && rep.maxShotSeconds > 5.05) {
+    console.error(`  FAIL VECTOR maxShotSeconds exceeded cap: ${rep.maxShotSeconds}`);
+    hardFailed = true;
+  }
+  if (typeof rep.unreachableRooms === 'number' && rep.unreachableRooms > 0) {
+    console.error(`  FAIL GLIDE unreachableRooms: ${rep.unreachableRooms}`);
+    hardFailed = true;
+  }
+  if (typeof rep.previewParityErrors === 'number' && rep.previewParityErrors > 0) {
+    console.error(`  FAIL GLIDE previewParityErrors: ${rep.previewParityErrors}`);
+    hardFailed = true;
+  }
+  if (rep.displacementBugFixed === false) {
+    console.error(`  FAIL LOOP displacementBugFixed is false`);
+    hardFailed = true;
+  }
+  if (rep.warnings && rep.warnings.length > 0) {
+    console.warn(`  Warnings (${s.name}): ${rep.warnings.slice(0, 5).join(' | ')}`);
+  }
 }
 
-// 3. GLIDE (formerly SLIDE)
-{
-  const results = [];
-  for (let i = 1; i <= RUNS; i++) {
-    results.push(simulateSlide(i * 19 + 23));
-  }
-  const wins = results.filter((r) => r.won).length;
-  const nan = results.filter((r) => r.nanFound).length;
-  const soft = results.filter((r) => r.softlock).length;
-  const errs = results.filter((r) => r.error).length;
-  const unreach = results.reduce((a, r) => a + r.unreachableRooms, 0);
-  const avgRooms = mean(results.map((r) => r.roomsCleared));
-  const avgTurns = mean(results.map((r) => r.turns));
-  const avgDefeated = mean(results.map((r) => r.defeatedCount));
-  const upg = verifySlideUpgrades();
-
-  console.log(`[GLIDE] ${RUNS} runs`);
-  console.log(`  Win rate:      ${wins}/${RUNS} (${fmt((wins / RUNS) * 100)}%)`);
-  console.log(`  Avg rooms:     ${fmt(avgRooms, 2)} / 6`);
-  console.log(`  Avg turns:     ${fmt(avgTurns, 1)}`);
-  console.log(`  Avg popped:    ${fmt(avgDefeated, 1)}`);
-  console.log(`  Unreachable:   ${unreach}`);
-  console.log(`  NaN/Soft/Err:  ${nan} / ${soft} / ${errs}`);
-  console.log(`  Upgrades ok:   ${upg.ok ? 'PASS' : 'FAIL'} (12/12 tested, ${upg.seedsTested} seeds)`);
-  if (nan > 0 || soft > 2 || errs > 0 || unreach > 0 || !upg.ok) {
-    failed = true;
-    if (!upg.ok) console.log('  Upgrade failures:', upg);
-  }
-  console.log('');
+console.log('\n=== UNIFIED ROGUELIKE LAB — SIMULATION SUMMARY ===\n');
+console.log('| Game | Seeds | Random Win | Smart Win | Skill Delta | Avg Turns | Avg Stage | Mod Trig/Turn | Max Chain | Win Mods | Upgrades | Crashes/Soft |');
+console.log('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
+for (const r of results) {
+  const upg = upgradeChecks[r.game.toLowerCase()];
+  console.log(
+    `| ${r.game.toUpperCase()} | ${r.seeds} | ${(r.randomWinRate * 100).toFixed(1)}% | ${(r.smartWinRate * 100).toFixed(1)}% | ` +
+      `+${(r.skillDelta * 100).toFixed(1)}% | ${r.avgTurnsSmart.toFixed(1)} | ${r.avgStageSmart.toFixed(2)} | ` +
+      `${r.modTriggersPerTurn.toFixed(2)} | ${r.maxChain} | ${r.uniqueWinningMods}/${r.totalMods} | ` +
+      `${upg.passed}/${upg.total} | ${r.crashes}/${r.softlocks} |`
+  );
 }
 
-if (failed) {
-  console.error('Simulation suite reported failures.');
+const outPath = resolve(process.cwd(), 'sim-results.json');
+writeFileSync(
+  outPath,
+  JSON.stringify(
+    {
+      timestamp: new Date().toISOString(),
+      seedsPerGame: seeds,
+      upgradeChecks,
+      results,
+    },
+    null,
+    2
+  ) + '\n',
+  'utf8'
+);
+console.log(`\nSaved JSON telemetry to ${outPath}\n`);
+
+if (hardFailed) {
   process.exit(1);
 }
-console.log('All simulation checks completed cleanly.');

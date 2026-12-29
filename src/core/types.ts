@@ -1,72 +1,141 @@
 export const WORLD_W = 390;
 export const WORLD_H = 560;
 
-export type GameId = 'sling' | 'loop' | 'glide' | 'drift';
+export type GameId = 'vector' | 'glide' | 'cascade' | 'loop';
+
+export type AccentColor = 'sage' | 'terra' | 'cobalt' | 'ochre' | 'plum' | 'gold';
 
 export interface UpgradeDef {
   id: string;
   name: string;
   tagline: string;
   icon: string;
-  accent: string;
+  accent: AccentColor;
   tag: string;
+  kind?: 'mod' | 'tile' | 'relic';
+  synergies?: string[];
+  description?: string;
 }
 
-export interface HudSnapshot {
+export interface UpgradeOffer extends UpgradeDef {
+  synergyNote?: string;
+}
+
+export interface RouteOption {
+  id: string;
+  title: string;
+  tag: string;
+  accent: AccentColor;
+  icon: string;
+  rewardLabel: string;
+  description: string;
+}
+
+export interface StatusAction {
+  id: string;
+  label: string;
+  accent: AccentColor;
+  enabled: boolean;
+  active?: boolean;
+}
+
+export interface HudState {
   hp: number;
   maxHp: number;
-  room: number;
-  totalRooms: number;
+  tempShields?: number;
+  stage: number;
+  totalStages: number;
+  isEncore?: boolean;
+  isBoss?: boolean;
+  seedCode: string;
+  cozy: boolean;
   remainingLabel: string;
-  activeUpgrades: UpgradeDef[];
-  hintText: string;
-  seed: number;
-  isBossRoom?: boolean;
+  metricLabel?: string;
+  statusText?: string;
+  statusAction?: StatusAction | null;
+  activeMods: UpgradeDef[];
+  hint?: string;
 }
 
-export interface RunSummary {
+export interface SummaryState {
   won: boolean;
-  roomsCleared: number;
-  totalRooms: number;
-  defeatedCount: number;
-  turnsOrSeconds: string;
-  upgrades: UpgradeDef[];
-  seed: number;
+  isEncore?: boolean;
+  canEncore?: boolean;
+  stage: number;
+  totalStages: number;
+  seedCode: string;
+  turns: number;
+  popped: number;
+  bestChain: number;
+  extraStat?: { label: string; value: string };
+  activeMods: UpgradeDef[];
 }
 
-export interface LegendItem {
-  shape: 'circle' | 'square' | 'triangle' | 'diamond' | 'hexagon' | 'octagon' | 'monolith' | 'star' | 'player' | 'ring';
+export interface LegendEntry {
+  shape:
+    | 'player'
+    | 'circle'
+    | 'square'
+    | 'triangle'
+    | 'diamond'
+    | 'hexagon'
+    | 'octagon'
+    | 'star'
+    | 'ring'
+    | 'bar'
+    | 'tile'
+    | 'crystal'
+    | 'pocket'
+    | 'pillar';
   color: string;
   label: string;
   desc: string;
 }
 
-export interface GameCallbacks {
-  onHudChange: (hud: HudSnapshot) => void;
-  onOfferUpgrades: (choices: UpgradeDef[], subtitle?: string) => void;
-  onRunEnd: (summary: RunSummary) => void;
+export interface GameMetadata {
+  id: GameId;
+  name: string;
+  kicker: string;
+  tagline: string;
+  controlSummary: string;
+  verbPill: string;
+  accent: AccentColor;
+  icon: string;
+  upgradeCount: number;
+  totalStages: number;
+  legend: LegendEntry[];
+}
+
+export interface ShellCallbacks {
+  onHudChange: (hud: HudState) => void;
+  onOfferUpgrades: (choices: UpgradeOffer[], subtitle?: string) => void;
+  onOfferRoutes?: (routes: RouteOption[], subtitle?: string) => void;
+  onRunEnd: (summary: SummaryState) => void;
+  onToast?: (msg: string) => void;
 }
 
 export interface GameDebugState {
   phase: string;
-  room: number;
+  stage: number;
   hp: number;
   enemies: number;
   upgrades: string[];
+  seedCode: string;
+  cozy: boolean;
+  isEncore?: boolean;
   [key: string]: unknown;
 }
 
 export interface GamePrototype {
-  id: GameId;
-  name: string;
-  subtitle: string;
-  controlSummary: string;
-  chillFactor: string;
-  legend: LegendItem[];
-  mount(canvas: HTMLCanvasElement, callbacks: GameCallbacks): void;
+  readonly meta: GameMetadata;
+  mount(canvas: HTMLCanvasElement, callbacks: ShellCallbacks): void;
   unmount(): void;
-  startNewRun(seed?: number): void;
+  startNewRun(seedCode?: string, cozy?: boolean): void;
+  continueEncore?(): void;
   applyUpgrade(id: string): void;
+  chooseRoute?(routeId: string): void;
+  triggerStatusAction?(actionId: string): void;
+  setCozy(cozy: boolean): void;
   setPaused(paused: boolean): void;
   getDebugState(): GameDebugState;
 }

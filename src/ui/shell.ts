@@ -1,18 +1,28 @@
 import { sound } from '../core/audio';
-import type { GameId, GamePrototype, HudSnapshot, RunSummary, UpgradeDef } from '../core/types';
+import { randomSeedCode } from '../core/prng';
+import type {
+  GameId,
+  GamePrototype,
+  HudState,
+  RouteOption,
+  SummaryState,
+  UpgradeDef,
+  UpgradeOffer,
+} from '../core/types';
 import { getLegendShapeSvg, getUiIconSvg, getUpgradeIconSvg } from './icons';
 
 interface SavedStats {
   wins: number;
-  bestRoom: number;
+  bestStage: number;
   runs: number;
 }
 
-const STORAGE_KEY = 'roguelike-lab-stats-v1';
+const STATS_KEY = 'roguelike-lab-stats-v2';
+const COZY_KEY = 'rl-lab-cozy';
 
 function loadStats(): Record<string, SavedStats> {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(STATS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -23,142 +33,342 @@ function loadStats(): Record<string, SavedStats> {
 
 function saveStats(stats: Record<string, SavedStats>): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stats));
+    window.localStorage.setItem(STATS_KEY, JSON.stringify(stats));
   } catch {
-    // Ignore storage quota/privacy failures
+    // ignore storage errors
   }
+}
+
+function loadCozy(): boolean {
+  try {
+    return window.localStorage.getItem(COZY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveCozy(cozy: boolean): void {
+  try {
+    window.localStorage.setItem(COZY_KEY, cozy ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export class LabShell {
   private games: Map<GameId, GamePrototype>;
+  private gameList: GamePrototype[];
   private activeGame: GamePrototype | null = null;
-  private canvas: HTMLCanvasElement;
   private stats: Record<string, SavedStats>;
+  private cozy: boolean;
+  private currentSeed = 'LAB001';
   private toastTimer: number | null = null;
   private helpOpen = false;
+  private inspectorOpen = false;
   private modalOpen = false;
-  private lastSeed: number | null = null;
+  private statusActionId: string | null = null;
 
-  // Cached DOM nodes
-  private tabButtons: NodeListOf<HTMLButtonElement>;
+  // DOM refs
+  private hubView: HTMLElement;
+  private hubCards: HTMLElement;
+  private gameView: HTMLElement;
+  private canvas: HTMLCanvasElement;
+  private btnHome: HTMLButtonElement;
+  private btnHubMute: HTMLButtonElement;
   private btnMute: HTMLButtonElement;
   private btnRestart: HTMLButtonElement;
   private btnHelp: HTMLButtonElement;
   private btnCloseHelp: HTMLButtonElement;
-  private btnPlayAgain: HTMLButtonElement;
+  private btnCozy: HTMLButtonElement;
+  private gameTitle: HTMLElement;
+  private seedBadge: HTMLElement;
   private hudHearts: HTMLElement;
   private hudRooms: HTMLElement;
-  private hudRemaining: HTMLElement;
+  private hudMetric: HTMLElement;
+  private statusText: HTMLElement;
+  private statusActionBtn: HTMLButtonElement;
   private hintPill: HTMLElement;
   private toastEl: HTMLElement;
   private modsBar: HTMLElement;
+
   private upgradeModal: HTMLElement;
   private upgradeSub: HTMLElement;
   private upgradeCards: HTMLElement;
+  private routeModal: HTMLElement;
+  private routeSub: HTMLElement;
+  private routeCards: HTMLElement;
+  private inspectorModal: HTMLElement;
+  private inspectorIcon: HTMLElement;
+  private inspectorTag: HTMLElement;
+  private inspectorTitle: HTMLElement;
+  private inspectorDesc: HTMLElement;
+  private inspectorSynergies: HTMLElement;
+  private btnCloseInspector: HTMLButtonElement;
+
   private summaryModal: HTMLElement;
   private summaryBadge: HTMLElement;
   private summaryTitle: HTMLElement;
   private summarySub: HTMLElement;
   private summaryStats: HTMLElement;
   private summaryMods: HTMLElement;
+  private btnEncore: HTMLButtonElement;
+  private btnPlayAgain: HTMLButtonElement;
+  private btnReplaySeed: HTMLButtonElement;
+  private btnCopySeed: HTMLButtonElement;
+  private btnSummaryHub: HTMLButtonElement;
   private summarySwitchBtns: HTMLElement;
+
   private helpDrawer: HTMLElement;
   private helpTitle: HTMLElement;
   private helpSub: HTMLElement;
   private helpControls: HTMLElement;
   private helpLegend: HTMLElement;
-  private helpBest: HTMLElement;
+  private helpBestText: HTMLElement;
+  private btnHelpCopySeed: HTMLButtonElement;
 
   constructor(prototypes: GamePrototype[]) {
-    this.games = new Map(prototypes.map((g) => [g.id, g]));
+    this.gameList = prototypes;
+    this.games = new Map(prototypes.map((g) => [g.meta.id, g]));
     this.stats = loadStats();
+    this.cozy = loadCozy();
 
+    this.hubView = document.getElementById('hub-view') as HTMLElement;
+    this.hubCards = document.getElementById('hub-cards') as HTMLElement;
+    this.gameView = document.getElementById('game-view') as HTMLElement;
     this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-    this.tabButtons = document.querySelectorAll('.mode-tab');
+    this.btnHome = document.getElementById('btn-home') as HTMLButtonElement;
+    this.btnHubMute = document.getElementById('btn-hub-mute') as HTMLButtonElement;
     this.btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
     this.btnRestart = document.getElementById('btn-restart') as HTMLButtonElement;
     this.btnHelp = document.getElementById('btn-help') as HTMLButtonElement;
     this.btnCloseHelp = document.getElementById('btn-close-help') as HTMLButtonElement;
-    this.btnPlayAgain = document.getElementById('btn-play-again') as HTMLButtonElement;
+    this.btnCozy = document.getElementById('btn-cozy') as HTMLButtonElement;
+    this.gameTitle = document.getElementById('game-title') as HTMLElement;
+    this.seedBadge = document.getElementById('seed-badge') as HTMLElement;
     this.hudHearts = document.getElementById('hud-hearts') as HTMLElement;
     this.hudRooms = document.getElementById('hud-rooms') as HTMLElement;
-    this.hudRemaining = document.getElementById('hud-remaining') as HTMLElement;
+    this.hudMetric = document.getElementById('hud-metric') as HTMLElement;
+    this.statusText = document.getElementById('status-text') as HTMLElement;
+    this.statusActionBtn = document.getElementById('status-action-btn') as HTMLButtonElement;
     this.hintPill = document.getElementById('hint-pill') as HTMLElement;
     this.toastEl = document.getElementById('toast') as HTMLElement;
     this.modsBar = document.getElementById('mods-bar') as HTMLElement;
+
     this.upgradeModal = document.getElementById('upgrade-modal') as HTMLElement;
     this.upgradeSub = document.getElementById('upgrade-subtitle') as HTMLElement;
     this.upgradeCards = document.getElementById('upgrade-cards') as HTMLElement;
+    this.routeModal = document.getElementById('route-modal') as HTMLElement;
+    this.routeSub = document.getElementById('route-subtitle') as HTMLElement;
+    this.routeCards = document.getElementById('route-cards') as HTMLElement;
+    this.inspectorModal = document.getElementById('inspector-modal') as HTMLElement;
+    this.inspectorIcon = document.getElementById('inspector-icon') as HTMLElement;
+    this.inspectorTag = document.getElementById('inspector-tag') as HTMLElement;
+    this.inspectorTitle = document.getElementById('inspector-title') as HTMLElement;
+    this.inspectorDesc = document.getElementById('inspector-desc') as HTMLElement;
+    this.inspectorSynergies = document.getElementById('inspector-synergies') as HTMLElement;
+    this.btnCloseInspector = document.getElementById('btn-close-inspector') as HTMLButtonElement;
+
     this.summaryModal = document.getElementById('summary-modal') as HTMLElement;
     this.summaryBadge = document.getElementById('summary-badge') as HTMLElement;
     this.summaryTitle = document.getElementById('summary-title') as HTMLElement;
     this.summarySub = document.getElementById('summary-sub') as HTMLElement;
     this.summaryStats = document.getElementById('summary-stats') as HTMLElement;
     this.summaryMods = document.getElementById('summary-mods') as HTMLElement;
+    this.btnEncore = document.getElementById('btn-encore') as HTMLButtonElement;
+    this.btnPlayAgain = document.getElementById('btn-play-again') as HTMLButtonElement;
+    this.btnReplaySeed = document.getElementById('btn-replay-seed') as HTMLButtonElement;
+    this.btnCopySeed = document.getElementById('btn-copy-seed') as HTMLButtonElement;
+    this.btnSummaryHub = document.getElementById('btn-summary-hub') as HTMLButtonElement;
     this.summarySwitchBtns = document.getElementById('summary-switch-btns') as HTMLElement;
+
     this.helpDrawer = document.getElementById('help-drawer') as HTMLElement;
     this.helpTitle = document.getElementById('help-title') as HTMLElement;
     this.helpSub = document.getElementById('help-sub') as HTMLElement;
     this.helpControls = document.getElementById('help-controls') as HTMLElement;
     this.helpLegend = document.getElementById('help-legend') as HTMLElement;
-    this.helpBest = document.getElementById('help-best') as HTMLElement;
+    this.helpBestText = document.getElementById('help-best-text') as HTMLElement;
+    this.btnHelpCopySeed = document.getElementById('btn-help-copy-seed') as HTMLButtonElement;
 
+    this.btnHome.innerHTML = getUiIconSvg('home');
     this.btnRestart.innerHTML = getUiIconSvg('restart');
-    this.syncMuteButton();
+    this.btnHelp.innerHTML = getUiIconSvg('help');
+    this.syncMuteButtons();
+    this.syncCozyButton();
+    this.renderHubCards();
     this.bindEvents();
   }
 
   private bindEvents(): void {
-    const unlockAudio = () => sound.unlock();
-    window.addEventListener('pointerdown', unlockAudio, { passive: true });
-    window.addEventListener('keydown', unlockAudio, { passive: true });
+    const unlock = () => sound.unlock();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
 
-    this.tabButtons.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.game as GameId;
-        if (id && this.games.has(id)) {
-          this.switchGame(id);
-        }
-      });
+    this.btnHome.addEventListener('click', () => {
+      sound.tap();
+      this.openHub();
     });
-
+    this.btnSummaryHub.addEventListener('click', () => {
+      sound.tap();
+      this.openHub();
+    });
+    this.btnHubMute.addEventListener('click', () => this.toggleMute());
     this.btnMute.addEventListener('click', () => this.toggleMute());
     this.btnRestart.addEventListener('click', () => {
-      sound.playBounce();
+      sound.bounce(0);
       this.restartRun();
     });
-    this.btnHelp.addEventListener('click', () => this.setHelpOpen(!this.helpOpen));
+    this.btnHelp.addEventListener('click', () => {
+      sound.tap();
+      this.setHelpOpen(!this.helpOpen);
+    });
     this.btnCloseHelp.addEventListener('click', () => this.setHelpOpen(false));
     this.helpDrawer.addEventListener('click', (e) => {
       if (e.target === this.helpDrawer) this.setHelpOpen(false);
     });
+    this.btnCloseInspector.addEventListener('click', () => this.setInspectorOpen(false));
+    this.inspectorModal.addEventListener('click', (e) => {
+      if (e.target === this.inspectorModal) this.setInspectorOpen(false);
+    });
+    this.btnCozy.addEventListener('click', () => {
+      this.setCozy(!this.cozy);
+      sound.tap();
+    });
+    this.statusActionBtn.addEventListener('click', () => {
+      if (this.statusActionId && this.activeGame?.triggerStatusAction) {
+        sound.tap();
+        this.activeGame.triggerStatusAction(this.statusActionId);
+      }
+    });
+    this.btnEncore.addEventListener('click', () => {
+      if (!this.activeGame?.continueEncore) return;
+      sound.upgrade();
+      this.closeOverlays();
+      this.activeGame.setPaused(false);
+      this.activeGame.continueEncore();
+    });
     this.btnPlayAgain.addEventListener('click', () => {
-      sound.playBounce();
+      sound.bounce(0);
       this.restartRun();
     });
+    this.btnReplaySeed.addEventListener('click', () => {
+      sound.bounce(1);
+      this.restartRun(this.currentSeed);
+    });
+    this.btnCopySeed.addEventListener('click', () => this.copySeed());
+    this.btnHelpCopySeed.addEventListener('click', () => this.copySeed());
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'm' || e.key === 'M') {
         this.toggleMute();
-      } else if (e.key === 'r' || e.key === 'R') {
+      } else if ((e.key === 'r' || e.key === 'R') && this.activeGame) {
         this.restartRun();
-      } else if (e.key === 'Escape' && this.helpOpen) {
-        this.setHelpOpen(false);
+      } else if (e.key === '?' && this.activeGame) {
+        this.setHelpOpen(!this.helpOpen);
+      } else if (e.key === 'Escape') {
+        if (this.inspectorOpen) this.setInspectorOpen(false);
+        else if (this.helpOpen) this.setHelpOpen(false);
       }
     });
   }
 
-  private toggleMute(): void {
-    sound.setMuted(!sound.isMuted());
-    this.syncMuteButton();
-    this.showToast(sound.isMuted() ? 'Sound off' : 'Sound on');
+  private renderHubCards(): void {
+    this.hubCards.innerHTML = '';
+    const playSvg = getUiIconSvg('play');
+    for (const game of this.gameList) {
+      const m = game.meta;
+      const st = this.stats[m.id];
+      const bestText = st
+        ? st.wins > 0
+          ? `${st.wins}W · BEST ${st.bestStage}`
+          : `BEST ${st.bestStage}/${m.totalStages}`
+        : `${m.upgradeCount} MODS`;
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `hub-card accent-${m.accent}`;
+      card.dataset.game = m.id;
+      card.innerHTML = `
+        <div class="hub-card-top">
+          <div class="hub-emblem">${getUpgradeIconSvg(m.icon)}</div>
+          <div class="hub-card-head">
+            <div class="hub-card-kicker">${escapeHtml(m.kicker)}</div>
+            <div class="hub-card-title">${escapeHtml(m.name)}</div>
+          </div>
+          <span class="hub-play-pill">${playSvg}PLAY</span>
+        </div>
+        <p class="hub-card-desc">${escapeHtml(m.tagline)}</p>
+        <div class="hub-card-meta">
+          <div class="hub-tags">
+            <span class="meta-pill">${escapeHtml(m.verbPill)}</span>
+            <span class="meta-pill neutral">${m.totalStages} Stages</span>
+            <span class="meta-pill neutral">${m.upgradeCount} Mods</span>
+          </div>
+          <span class="hub-best">${escapeHtml(bestText)}</span>
+        </div>
+      `;
+      card.addEventListener('click', () => {
+        sound.tap();
+        this.switchGame(m.id);
+      });
+      this.hubCards.appendChild(card);
+    }
   }
 
-  private syncMuteButton(): void {
+  private toggleMute(): void {
+    sound.toggleMute();
+    this.syncMuteButtons();
+    if (this.activeGame) {
+      this.showToast(sound.isMuted() ? 'Sound off' : 'Sound on');
+    }
+  }
+
+  private syncMuteButtons(): void {
     const muted = sound.isMuted();
-    this.btnMute.innerHTML = getUiIconSvg(muted ? 'soundOff' : 'soundOn');
-    this.btnMute.classList.toggle('muted', muted);
-    this.btnMute.setAttribute('aria-pressed', String(muted));
+    const svg = getUiIconSvg(muted ? 'soundOff' : 'soundOn');
+    for (const btn of [this.btnMute, this.btnHubMute]) {
+      btn.innerHTML = svg;
+      btn.classList.toggle('muted', muted);
+      btn.setAttribute('aria-pressed', String(muted));
+    }
+  }
+
+  setCozy(cozy: boolean): void {
+    this.cozy = Boolean(cozy);
+    saveCozy(this.cozy);
+    this.syncCozyButton();
+    if (this.activeGame) {
+      this.activeGame.setCozy(this.cozy);
+      this.showToast(this.cozy ? 'Cozy Mode ON · no fail' : 'Cozy Mode OFF');
+    }
+  }
+
+  private syncCozyButton(): void {
+    this.btnCozy.classList.toggle('active', this.cozy);
+    this.btnCozy.setAttribute('aria-pressed', String(this.cozy));
+    this.btnCozy.textContent = this.cozy ? 'COZY ON' : 'COZY';
+  }
+
+  private closeOverlays(): void {
+    this.helpOpen = false;
+    this.inspectorOpen = false;
+    this.modalOpen = false;
+    this.upgradeModal.classList.add('hidden');
+    this.routeModal.classList.add('hidden');
+    this.inspectorModal.classList.add('hidden');
+    this.summaryModal.classList.add('hidden');
+    this.helpDrawer.classList.add('hidden');
+  }
+
+  private syncPaused(): void {
+    this.activeGame?.setPaused(this.helpOpen || this.inspectorOpen || this.modalOpen);
   }
 
   private setHelpOpen(open: boolean): void {
@@ -170,59 +380,96 @@ export class LabShell {
     this.syncPaused();
   }
 
-  private syncPaused(): void {
-    this.activeGame?.setPaused(this.helpOpen || this.modalOpen);
+  private setInspectorOpen(open: boolean): void {
+    this.inspectorOpen = open;
+    this.inspectorModal.classList.toggle('hidden', !open);
+    this.syncPaused();
   }
 
-  switchGame(id: GameId, seed?: number): void {
+  openHub(): void {
+    if (this.activeGame) {
+      this.activeGame.unmount();
+      this.activeGame = null;
+    }
+    this.closeOverlays();
+    this.gameView.classList.add('hidden');
+    this.hubView.classList.remove('hidden');
+    this.renderHubCards();
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('game');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore iframe restrictions
+    }
+  }
+
+  switchGame(id: GameId, seedCode?: string): void {
     const next = this.games.get(id);
     if (!next) return;
-
     if (this.activeGame) {
       this.activeGame.unmount();
     }
     this.activeGame = next;
-    this.helpOpen = false;
-    this.modalOpen = false;
-    this.helpDrawer.classList.add('hidden');
-    this.upgradeModal.classList.add('hidden');
-    this.summaryModal.classList.add('hidden');
-
-    this.tabButtons.forEach((btn) => {
-      const isActive = btn.dataset.game === id;
-      btn.classList.toggle('active', isActive);
-      btn.setAttribute('aria-selected', String(isActive));
-    });
+    this.closeOverlays();
+    this.hubView.classList.add('hidden');
+    this.gameView.classList.remove('hidden');
+    this.gameTitle.textContent = next.meta.name;
 
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('game', id);
       window.history.replaceState({}, '', url.toString());
     } catch {
-      // Ignore history API restrictions in sandboxed iframes
+      // ignore iframe restrictions
     }
+
+    const useSeed = seedCode || randomSeedCode(6);
+    this.currentSeed = useSeed;
+    this.seedBadge.textContent = `#${useSeed}`;
 
     next.mount(this.canvas, {
       onHudChange: (hud) => this.renderHud(hud),
       onOfferUpgrades: (choices, subtitle) => this.showUpgradeDraft(choices, subtitle),
+      onOfferRoutes: (routes, subtitle) => this.showRouteChoice(routes, subtitle),
       onRunEnd: (summary) => this.showRunSummary(summary),
+      onToast: (msg) => this.showToast(msg),
     });
-    next.startNewRun(seed);
+    next.setCozy(this.cozy);
+    next.startNewRun(useSeed, this.cozy);
   }
 
-  restartRun(seed?: number): void {
+  restartRun(seedCode?: string): void {
     if (!this.activeGame) return;
-    this.helpOpen = false;
-    this.modalOpen = false;
-    this.helpDrawer.classList.add('hidden');
-    this.upgradeModal.classList.add('hidden');
-    this.summaryModal.classList.add('hidden');
+    this.closeOverlays();
+    const useSeed = seedCode || randomSeedCode(6);
+    this.currentSeed = useSeed;
+    this.seedBadge.textContent = `#${useSeed}`;
     this.activeGame.setPaused(false);
-    this.activeGame.startNewRun(seed);
+    this.activeGame.setCozy(this.cozy);
+    this.activeGame.startNewRun(useSeed, this.cozy);
   }
 
   getActiveGame(): GamePrototype | null {
     return this.activeGame;
+  }
+
+  private copySeed(): void {
+    const id = this.activeGame?.meta.id ?? '';
+    const text = this.currentSeed;
+    try {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set('game', id);
+      url.searchParams.set('seed', text);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(url.toString()).catch(() => {});
+      }
+    } catch {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    }
+    this.showToast(`Copied seed #${text}`);
   }
 
   private showToast(msg: string): void {
@@ -232,177 +479,258 @@ export class LabShell {
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.classList.remove('visible');
       this.toastTimer = null;
-    }, 1700);
+    }, 1750);
   }
 
-  private renderHud(hud: HudSnapshot): void {
-    this.lastSeed = hud.seed;
-    // Hearts
+  private renderHud(hud: HudState): void {
+    this.currentSeed = hud.seedCode;
+    this.seedBadge.textContent = `#${hud.seedCode}`;
+
+    // HP hearts + Temp Guard shields
     const heartSvg = getUiIconSvg('heart');
-    let heartsHtml = '';
+    const shieldSvg = getUiIconSvg('shield');
+    let hpHtml = '';
     for (let i = 0; i < hud.maxHp; i++) {
-      heartsHtml += `<span class="heart-pip ${i < hud.hp ? '' : 'empty'}">${heartSvg}</span>`;
+      hpHtml += `<span class="hp-pip ${i < hud.hp ? '' : 'empty'}">${heartSvg}</span>`;
     }
-    this.hudHearts.innerHTML = heartsHtml;
+    const temp = Math.max(0, hud.tempShields ?? 0);
+    for (let i = 0; i < temp; i++) {
+      hpHtml += `<span class="hp-pip">${shieldSvg}</span>`;
+    }
+    this.hudHearts.innerHTML = hpHtml;
 
     // Room progress beads
-    const starSvg = getUiIconSvg('star');
-    let roomsHtml = '';
-    for (let r = 1; r <= hud.totalRooms; r++) {
-      const isBoss = r === hud.totalRooms;
-      const cls = r < hud.room ? 'done' : r === hud.room ? 'current' : '';
-      if (isBoss) {
-        roomsHtml += `<span class="room-bead boss ${cls}" title="Boss room">${starSvg}</span>`;
-      } else {
-        roomsHtml += `<span class="room-bead ${cls}" title="Room ${r}"></span>`;
-      }
-    }
-    this.hudRooms.innerHTML = roomsHtml;
-
-    // Remaining pill
-    this.hudRemaining.textContent = hud.remainingLabel;
-
-    // Hint pill
-    if (hud.hintText) {
-      this.hintPill.textContent = hud.hintText;
-      this.hintPill.classList.remove('empty');
+    if (hud.isEncore) {
+      this.hudRooms.innerHTML = `<span class="encore-pill">ENCORE ${hud.stage}</span>`;
     } else {
-      this.hintPill.classList.add('empty');
+      const starSvg = getUiIconSvg('star');
+      let roomsHtml = '';
+      for (let i = 1; i <= hud.totalStages; i++) {
+        const isBoss = i === hud.totalStages;
+        const cls = i < hud.stage ? 'done' : i === hud.stage ? 'current' : '';
+        if (isBoss) {
+          roomsHtml += `<span class="room-bead boss ${cls}">${starSvg}</span>`;
+        } else {
+          roomsHtml += `<span class="room-bead ${cls}"></span>`;
+        }
+      }
+      this.hudRooms.innerHTML = roomsHtml;
     }
+
+    this.hudMetric.textContent = hud.metricLabel || hud.remainingLabel;
+    this.statusText.textContent = hud.statusText || hud.remainingLabel;
+
+    if (hud.statusAction) {
+      this.statusActionId = hud.statusAction.id;
+      this.statusActionBtn.className = `status-action-btn accent-${hud.statusAction.accent}`;
+      this.statusActionBtn.textContent = hud.statusAction.label;
+      this.statusActionBtn.disabled = !hud.statusAction.enabled;
+    } else {
+      this.statusActionId = null;
+      this.statusActionBtn.className = 'status-action-btn hidden';
+    }
+
+    this.hintPill.textContent = hud.hint ?? '';
 
     // Active mods bar
-    if (hud.activeUpgrades.length === 0) {
-      this.modsBar.innerHTML = '<span class="mods-empty">Clear a room to add a mod</span>';
+    if (hud.activeMods.length === 0) {
+      this.modsBar.innerHTML = '<span class="mods-empty">Clear a stage to draft a mod</span>';
     } else {
       this.modsBar.innerHTML = '';
-      for (const u of hud.activeUpgrades) {
+      for (const mod of hud.activeMods) {
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'mod-chip';
-        chip.style.background = u.accent;
-        chip.title = `${u.name}: ${u.tagline}`;
-        chip.setAttribute('aria-label', `${u.name}: ${u.tagline}`);
-        chip.innerHTML = getUpgradeIconSvg(u.icon);
-        chip.addEventListener('click', () => this.showToast(`${u.name} — ${u.tagline}`));
+        chip.className = `mod-chip accent-${mod.accent}`;
+        chip.title = `${mod.name}: ${mod.tagline}`;
+        chip.innerHTML = `
+          <span class="mod-chip-icon">${getUpgradeIconSvg(mod.icon)}</span>
+          <span>${escapeHtml(mod.name)}</span>
+        `;
+        chip.addEventListener('click', () => {
+          sound.tap();
+          this.showModInspector(mod, hud.activeMods);
+        });
         this.modsBar.appendChild(chip);
       }
     }
   }
 
-  private showUpgradeDraft(choices: UpgradeDef[], subtitle?: string): void {
+  private showUpgradeDraft(choices: UpgradeOffer[], subtitle?: string): void {
     this.modalOpen = true;
-    this.syncPaused();
-    this.upgradeSub.textContent = subtitle || 'Pick one twist for your run';
+    this.routeModal.classList.add('hidden');
+    this.summaryModal.classList.add('hidden');
+    this.upgradeSub.textContent = subtitle || 'Pick 1 rule-changing mod';
     this.upgradeCards.innerHTML = '';
 
-    choices.forEach((u, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.id = `upgrade-choice-${idx}`;
-      btn.className = 'upgrade-card';
-      btn.dataset.upgradeId = u.id;
-      btn.innerHTML = `
-        <div class="upgrade-icon-box" style="background:${u.accent}">
-          ${getUpgradeIconSvg(u.icon)}
-        </div>
-        <div class="upgrade-meta">
-          <div class="upgrade-top-line">
-            <span class="upgrade-name">${u.name}</span>
-            <span class="upgrade-tag">${u.tag}</span>
+    for (const c of choices) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `draft-card accent-${c.accent}${c.synergyNote ? ' synergy' : ''}`;
+      card.innerHTML = `
+        <div class="draft-icon">${getUpgradeIconSvg(c.icon)}</div>
+        <div class="draft-body">
+          <div class="draft-top">
+            <span class="draft-name">${escapeHtml(c.name)}</span>
+            <span class="draft-tag">${escapeHtml(c.tag)}</span>
           </div>
-          <div class="upgrade-desc">${u.tagline}</div>
+          <div class="draft-desc">${escapeHtml(c.tagline)}</div>
+          ${c.synergyNote ? `<div class="draft-synergy">★ ${escapeHtml(c.synergyNote)}</div>` : ''}
         </div>
       `;
-      btn.addEventListener('click', () => {
-        sound.playUpgrade();
+      card.addEventListener('click', () => {
+        sound.upgrade();
         this.upgradeModal.classList.add('hidden');
         this.modalOpen = false;
-        this.activeGame?.applyUpgrade(u.id);
         this.syncPaused();
-        this.showToast(`Added ${u.name}`);
+        this.activeGame?.applyUpgrade(c.id);
       });
-      this.upgradeCards.appendChild(btn);
-    });
+      this.upgradeCards.appendChild(card);
+    }
 
     this.upgradeModal.classList.remove('hidden');
+    this.syncPaused();
   }
 
-  private showRunSummary(summary: RunSummary): void {
+  private showRouteChoice(routes: RouteOption[], subtitle?: string): void {
     this.modalOpen = true;
+    this.upgradeModal.classList.add('hidden');
+    this.summaryModal.classList.add('hidden');
+    this.routeSub.textContent = subtitle || 'Pick your next room layout & bonus';
+    this.routeCards.innerHTML = '';
+
+    for (const r of routes) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `route-card accent-${r.accent}`;
+      card.innerHTML = `
+        <div class="route-head">
+          <div class="route-icon">${getUpgradeIconSvg(r.icon)}</div>
+          <div class="route-title">${escapeHtml(r.title)}</div>
+        </div>
+        <div class="route-desc">${escapeHtml(r.description)}</div>
+        <span class="route-reward">${escapeHtml(r.rewardLabel)}</span>
+      `;
+      card.addEventListener('click', () => {
+        sound.tap();
+        this.routeModal.classList.add('hidden');
+        this.modalOpen = false;
+        this.syncPaused();
+        this.activeGame?.chooseRoute?.(r.id);
+      });
+      this.routeCards.appendChild(card);
+    }
+
+    this.routeModal.classList.remove('hidden');
     this.syncPaused();
+  }
+
+  private showModInspector(mod: UpgradeDef, owned: UpgradeDef[]): void {
+    this.inspectorIcon.className = `inspector-icon accent-${mod.accent}`;
+    this.inspectorIcon.innerHTML = getUpgradeIconSvg(mod.icon);
+    this.inspectorTag.className = `draft-tag accent-${mod.accent}`;
+    this.inspectorTag.textContent = mod.tag;
+    this.inspectorTitle.textContent = mod.name;
+    this.inspectorDesc.textContent = mod.description || mod.tagline;
+
+    this.inspectorSynergies.innerHTML = '';
+    if (mod.synergies && mod.synergies.length > 0) {
+      const ownedIds = new Set(owned.map((m) => m.id));
+      for (const sid of mod.synergies.slice(0, 4)) {
+        const match = ownedIds.has(sid);
+        const pill = document.createElement('span');
+        pill.className = `meta-pill ${match ? 'accent-sage' : 'neutral'}`;
+        pill.textContent = `${match ? '★ ' : ''}${sid.replace(/_/g, ' ')}`;
+        this.inspectorSynergies.appendChild(pill);
+      }
+    }
+    this.setInspectorOpen(true);
+  }
+
+  private showRunSummary(summary: SummaryState): void {
+    this.modalOpen = true;
+    this.currentSeed = summary.seedCode;
+    this.upgradeModal.classList.add('hidden');
+    this.routeModal.classList.add('hidden');
 
     if (this.activeGame) {
-      const prev = this.stats[this.activeGame.id] || { wins: 0, bestRoom: 0, runs: 0 };
+      const id = this.activeGame.meta.id;
+      const prev = this.stats[id] || { wins: 0, bestStage: 0, runs: 0 };
       prev.runs += 1;
       if (summary.won) prev.wins += 1;
-      prev.bestRoom = Math.max(prev.bestRoom, summary.roomsCleared);
-      this.stats[this.activeGame.id] = prev;
+      prev.bestStage = Math.max(prev.bestStage, summary.stage);
+      this.stats[id] = prev;
       saveStats(this.stats);
     }
 
-    this.summaryBadge.classList.toggle('loss', !summary.won);
+    this.summaryBadge.className = `summary-badge ${summary.won ? 'won' : 'lost'}`;
     this.summaryBadge.innerHTML = getUiIconSvg(summary.won ? 'trophy' : 'skull');
-    this.summaryTitle.textContent = summary.won ? 'Cleared!' : 'Run Over';
-    this.summarySub.textContent = summary.won
-      ? `${this.activeGame?.name ?? ''} completed · Seed #${summary.seed % 10000}`
-      : `Reached room ${Math.min(summary.totalRooms, summary.roomsCleared + 1)} of ${summary.totalRooms} · Seed #${summary.seed % 10000}`;
+    this.summaryTitle.textContent = summary.won
+      ? summary.isEncore
+        ? 'Encore Cleared!'
+        : 'Run Complete!'
+      : 'Run Ended';
+    this.summarySub.textContent = `${this.activeGame?.meta.name ?? ''} · Seed #${summary.seedCode}${this.cozy ? ' · Cozy' : ''}`;
 
+    const thirdStat = summary.extraStat || {
+      label: 'Best Chain',
+      value: `×${Math.max(1, summary.bestChain)}`,
+    };
     this.summaryStats.innerHTML = `
-      <div class="stat-box">
-        <div class="stat-val">${summary.roomsCleared}/${summary.totalRooms}</div>
-        <div class="stat-lbl">Rooms</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-val">${summary.defeatedCount}</div>
-        <div class="stat-lbl">Popped</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-val">${summary.turnsOrSeconds}</div>
-        <div class="stat-lbl">Pace</div>
-      </div>
+      <div class="stat-box"><div class="stat-val">${summary.stage}/${summary.isEncore ? '∞' : summary.totalStages}</div><div class="stat-lbl">Stage</div></div>
+      <div class="stat-box"><div class="stat-val">${summary.popped}</div><div class="stat-lbl">Cleared</div></div>
+      <div class="stat-box"><div class="stat-val">${escapeHtml(thirdStat.value)}</div><div class="stat-lbl">${escapeHtml(thirdStat.label)}</div></div>
     `;
 
-    this.summaryMods.innerHTML = summary.upgrades
-      .map(
-        (u) =>
-          `<span class="summary-mod-pill"><span class="summary-mod-dot" style="background:${u.accent}"></span>${u.name}</span>`
-      )
-      .join('');
+    this.summaryMods.innerHTML = '';
+    for (const m of summary.activeMods) {
+      const pill = document.createElement('span');
+      pill.className = `summary-mod-pill accent-${m.accent}`;
+      pill.innerHTML = `<span class="summary-mod-dot"></span>${escapeHtml(m.name)}`;
+      this.summaryMods.appendChild(pill);
+    }
+
+    const showEncore = Boolean(summary.won && summary.canEncore && this.activeGame?.continueEncore);
+    this.btnEncore.classList.toggle('hidden', !showEncore);
 
     this.summarySwitchBtns.innerHTML = '';
-    for (const [id, game] of this.games.entries()) {
-      if (this.activeGame && id === this.activeGame.id) continue;
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'secondary-pill';
-      pill.textContent = game.name;
-      pill.addEventListener('click', () => this.switchGame(id));
-      this.summarySwitchBtns.appendChild(pill);
+    for (const g of this.gameList) {
+      if (g.meta.id === this.activeGame?.meta.id) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'switch-pill';
+      b.textContent = g.meta.name;
+      b.addEventListener('click', () => {
+        sound.tap();
+        this.switchGame(g.meta.id);
+      });
+      this.summarySwitchBtns.appendChild(b);
     }
 
     this.summaryModal.classList.remove('hidden');
+    this.syncPaused();
   }
 
   private renderHelp(game: GamePrototype): void {
-    this.helpTitle.textContent = `${game.name} — ${game.subtitle}`;
-    this.helpSub.textContent = game.chillFactor;
-    this.helpControls.textContent = game.controlSummary;
-    this.helpLegend.innerHTML = game.legend
+    const m = game.meta;
+    this.helpTitle.textContent = m.name;
+    this.helpSub.textContent = m.kicker;
+    this.helpControls.textContent = m.controlSummary;
+    this.helpLegend.innerHTML = m.legend
       .map(
-        (item) => `
-      <div class="legend-row">
-        <div class="legend-swatch">${getLegendShapeSvg(item.shape, item.color)}</div>
-        <div class="legend-text"><strong>${item.label}</strong> — ${item.desc}</div>
-      </div>`
+        (entry) => `
+          <div class="legend-item">
+            <span class="legend-swatch">${getLegendShapeSvg(entry.shape, entry.color)}</span>
+            <div>
+              <div class="legend-label">${escapeHtml(entry.label)}</div>
+              <div class="legend-desc">${escapeHtml(entry.desc)}</div>
+            </div>
+          </div>
+        `
       )
       .join('');
-
-    const st = this.stats[game.id];
-    const seedPart = this.lastSeed !== null ? ` · Seed #${Math.abs(this.lastSeed) % 10000}` : '';
-    if (st && st.runs > 0) {
-      this.helpBest.textContent = `${st.runs} runs · ${st.wins} wins · best room ${st.bestRoom}${seedPart}`;
-    } else {
-      this.helpBest.textContent = `No runs yet on this prototype${seedPart}`;
-    }
+    const st = this.stats[m.id];
+    this.helpBestText.textContent = st
+      ? `Seed #${this.currentSeed} · ${st.wins}W / ${st.runs}R · Best ${st.bestStage}`
+      : `Seed #${this.currentSeed} · No runs yet`;
   }
 }

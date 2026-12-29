@@ -1,37 +1,5 @@
-export interface Rng {
-  next(): number;
-  range(min: number, max: number): number;
-  int(min: number, max: number): number;
-  pick<T>(items: readonly T[]): T;
-  shuffle<T>(items: readonly T[]): T[];
-  chance(prob: number): boolean;
-}
-
-export function createRng(seed: number): Rng {
-  let a = (seed >>> 0) || 1;
-  const next = () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  return {
-    next,
-    range: (min, max) => min + next() * (max - min),
-    int: (min, max) => min + Math.floor(next() * (max - min + 1)),
-    pick: (items) => items[Math.floor(next() * items.length)],
-    shuffle: (items) => {
-      const arr = items.slice();
-      for (let i = arr.length - 1; i > 0; i--) {
-        const j = Math.floor(next() * (i + 1));
-        [arr[i], arr[j]] = [arr[j], arr[i]];
-      }
-      return arr;
-    },
-    chance: (prob) => next() < prob,
-  };
-}
+import { FONT_MONO, PALETTE } from './palette';
+export { createRNG as createRng, type PRNG as Rng } from './prng';
 
 export function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -55,6 +23,32 @@ export function easeOutBack(t: number): number {
   const c1 = 1.70158;
   const c3 = c1 + 1;
   return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
+export interface SquashState {
+  sx: number;
+  sy: number;
+  angle: number;
+}
+
+export function makeSquash(): SquashState {
+  return { sx: 1, sy: 1, angle: 0 };
+}
+
+export function triggerSquash(s: SquashState, strength = 0.25, angle = 0): void {
+  s.sx = 1 + strength;
+  s.sy = Math.max(0.65, 1 - strength * 0.8);
+  s.angle = angle;
+}
+
+export function updateSquash(s: SquashState, dt: number): void {
+  const k = Math.pow(0.76, dt * 60);
+  s.sx = lerp(1, s.sx, k);
+  s.sy = lerp(1, s.sy, k);
+  if (Math.abs(s.sx - 1) < 0.008 && Math.abs(s.sy - 1) < 0.008) {
+    s.sx = 1;
+    s.sy = 1;
+  }
 }
 
 interface DotParticle {
@@ -83,12 +77,24 @@ interface RingParticle {
   maxLife: number;
 }
 
+interface BeamParticle {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  width: number;
+  life: number;
+  maxLife: number;
+}
+
 interface LabelParticle {
   x: number;
   y: number;
   vy: number;
   text: string;
   color: string;
+  bg?: string;
   life: number;
   maxLife: number;
   size: number;
@@ -97,11 +103,13 @@ interface LabelParticle {
 export class ParticleSystem {
   private dots: DotParticle[] = [];
   private rings: RingParticle[] = [];
+  private beams: BeamParticle[] = [];
   private labels: LabelParticle[] = [];
 
   clear(): void {
     this.dots.length = 0;
     this.rings.length = 0;
+    this.beams.length = 0;
     this.labels.length = 0;
   }
 
@@ -148,8 +156,29 @@ export class ParticleSystem {
     this.rings.push({ x, y, startR, endR, color, lineWidth, life: 0, maxLife });
   }
 
-  label(x: number, y: number, text: string, color = '#22252B', size = 14, maxLife = 0.65): void {
-    this.labels.push({ x, y, vy: -42, text, color, life: 0, maxLife, size });
+  beam(x1: number, y1: number, x2: number, y2: number, color: string, width = 5, maxLife = 0.22): void {
+    this.beams.push({ x1, y1, x2, y2, color, width, life: 0, maxLife });
+  }
+
+  label(x: number, y: number, text: string, color: string = PALETTE.ink, size = 13, maxLife = 0.68, bg?: string): void {
+    // Non-overlapping vertical collision avoidance for nearby active labels
+    let ly = y;
+    for (const existing of this.labels) {
+      if (Math.abs(existing.x - x) < 46 && Math.abs(existing.y - ly) < 16) {
+        ly -= 16;
+      }
+    }
+    this.labels.push({
+      x: clamp(x, 28, 362),
+      y: clamp(ly, 24, 536),
+      vy: -38,
+      text,
+      color,
+      bg,
+      life: 0,
+      maxLife,
+      size,
+    });
   }
 
   update(dt: number): void {
@@ -174,9 +203,13 @@ export class ParticleSystem {
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
       r.life += dt;
-      if (r.life >= r.maxLife) {
-        this.rings.splice(i, 1);
-      }
+      if (r.life >= r.maxLife) this.rings.splice(i, 1);
+    }
+
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const b = this.beams[i];
+      b.life += dt;
+      if (b.life >= b.maxLife) this.beams.splice(i, 1);
     }
 
     for (let i = this.labels.length - 1; i >= 0; i--) {
@@ -192,6 +225,27 @@ export class ParticleSystem {
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
+    for (const b of this.beams) {
+      const t = b.life / b.maxLife;
+      ctx.save();
+      ctx.globalAlpha = 1 - t * t;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = Math.max(1, b.width * (1 - t * 0.6));
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = PALETTE.white;
+      ctx.lineWidth = Math.max(0.5, b.width * 0.4 * (1 - t * 0.7));
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     for (const r of this.rings) {
       const t = r.life / r.maxLife;
       const e = easeOutCubic(t);
@@ -231,14 +285,25 @@ export class ParticleSystem {
       ctx.globalAlpha = t > 0.65 ? (1 - t) / 0.35 : 1;
       ctx.translate(l.x, l.y);
       ctx.scale(pop, pop);
-      ctx.font = `800 ${l.size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      ctx.font = `800 ${l.size}px ${FONT_MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = '#FCFBF8';
-      ctx.strokeText(l.text, 0, 0);
-      ctx.fillStyle = l.color;
-      ctx.fillText(l.text, 0, 0);
+      if (l.bg) {
+        const w = ctx.measureText(l.text).width + 10;
+        const h = l.size + 6;
+        ctx.fillStyle = l.bg;
+        ctx.beginPath();
+        ctx.roundRect(-w / 2, -h / 2, w, h, h / 2);
+        ctx.fill();
+        ctx.fillStyle = l.color;
+        ctx.fillText(l.text, 0, 0.5);
+      } else {
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = PALETTE.white;
+        ctx.strokeText(l.text, 0, 0);
+        ctx.fillStyle = l.color;
+        ctx.fillText(l.text, 0, 0);
+      }
       ctx.restore();
     }
   }
@@ -250,7 +315,7 @@ export class ScreenShake {
   private oy = 0;
 
   trigger(amount: number): void {
-    this.power = Math.min(5, Math.max(this.power, amount));
+    this.power = Math.min(5.5, Math.max(this.power, amount));
   }
 
   update(dt: number): void {
