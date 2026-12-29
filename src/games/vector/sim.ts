@@ -196,10 +196,14 @@ function runSingleBot(
         let routeId = offeredRoutes[0]?.id ?? 'pinball';
         if (mode === 'smart' && offeredRoutes.length > 0) {
           if (sim.hp <= 2) {
-            const heal = offeredRoutes.find((r) => r.id === 'twin_pockets' || r.id === 'chime_gallery');
+            const heal = offeredRoutes.find(
+              (r) => r.id === 'center_pit' || r.id === 'speed_track' || r.id === 'six_pockets'
+            );
             routeId = (heal ?? offeredRoutes[0]).id;
           } else {
-            const guard = offeredRoutes.find((r) => r.id === 'pinball' || r.id === 'orbital' || r.id === 'alley');
+            const guard = offeredRoutes.find(
+              (r) => r.id === 'pinball' || r.id === 'orbital' || r.id === 'alley'
+            );
             routeId = (guard ?? offeredRoutes[0]).id;
           }
         } else if (offeredRoutes.length > 0) {

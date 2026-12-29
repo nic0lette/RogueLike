@@ -319,51 +319,160 @@ export const VECTOR_UPGRADE_MAP: Record<string, UpgradeDef> = Object.fromEntries
   VECTOR_UPGRADES.map((u) => [u.id, u])
 );
 
+const SVG_CORNER_HOLES = (r: number) =>
+  `<circle cx="4" cy="4" r="${r}" fill="#232A32" stroke="#1E242B" stroke-width="1.5"/>` +
+  `<circle cx="116" cy="4" r="${r}" fill="#232A32" stroke="#1E242B" stroke-width="1.5"/>` +
+  `<circle cx="4" cy="78" r="${r}" fill="#232A32" stroke="#1E242B" stroke-width="1.5"/>` +
+  `<circle cx="116" cy="78" r="${r}" fill="#232A32" stroke="#1E242B" stroke-width="1.5"/>`;
+
 export const VECTOR_ROUTES: RouteOption[] = [
   {
+    id: 'center_pit',
+    title: 'The Pit',
+    tag: 'ARENA',
+    accent: 'plum',
+    icon: 'pocket',
+    rewardLabel: '+1 Heart',
+    description: 'Giant hole right in the middle — knock enemies in from any side.',
+    previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+      <circle cx="60" cy="40" r="24" fill="none" stroke="rgba(217,93,57,0.45)" stroke-width="1.2" stroke-dasharray="3 3"/>
+      <line x1="20" y1="40" x2="100" y2="40" stroke="rgba(30,36,43,0.12)" stroke-width="1"/>
+      <line x1="60" y1="10" x2="60" y2="70" stroke="rgba(30,36,43,0.12)" stroke-width="1"/>
+      ${SVG_CORNER_HOLES(6.5)}
+      <circle cx="60" cy="40" r="15" fill="#232A32" stroke="#1E242B" stroke-width="2"/>
+      <circle cx="60" cy="40" r="10" fill="#15191E" stroke="rgba(217,93,57,0.55)" stroke-width="1.2" stroke-dasharray="3 2"/>
+      <circle cx="24" cy="40" r="6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="24" cy="40" r="3.2" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="96" cy="40" r="6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="96" cy="40" r="3.2" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <polygon points="60,12 64,16 60,20 56,16" fill="#E5A93B" stroke="#1E242B" stroke-width="1.2"/>
+    </svg>`,
+  },
+  {
+    id: 'speed_track',
+    title: 'Speed Track',
+    tag: 'ARENA',
+    accent: 'sage',
+    icon: 'dash',
+    rewardLabel: '+1 Heart',
+    description: 'Four fast boost lanes loop around the edges like a racetrack.',
+    previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+      <rect x="13" y="11" width="94" height="60" rx="14" fill="none" stroke="rgba(37,122,87,0.22)" stroke-width="1.4" stroke-dasharray="4 3"/>
+      ${SVG_CORNER_HOLES(6.5)}
+      <rect x="30" y="7" width="60" height="9" rx="4.5" fill="#CFE6D8" stroke="#257A57" stroke-width="1.1"/>
+      <path d="M56 9.5l3.5 2-3.5 2" fill="none" stroke="#257A57" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="30" y="66" width="60" height="9" rx="4.5" fill="#CFE6D8" stroke="#257A57" stroke-width="1.1"/>
+      <path d="M64 68.5l-3.5 2 3.5 2" fill="none" stroke="#257A57" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="8" y="20" width="9" height="42" rx="4.5" fill="#CFE6D8" stroke="#257A57" stroke-width="1.1"/>
+      <path d="M10.5 44l2-3.5 2 3.5" fill="none" stroke="#257A57" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="103" y="20" width="9" height="42" rx="4.5" fill="#CFE6D8" stroke="#257A57" stroke-width="1.1"/>
+      <path d="M105.5 38l2 3.5 2-3.5" fill="none" stroke="#257A57" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="46" cy="41" r="7" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+      <circle cx="74" cy="41" r="7" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+    </svg>`,
+  },
+  {
     id: 'pinball',
-    title: 'Bumper Pinball',
+    title: 'Pinball Table',
     tag: 'ARENA',
     accent: 'terra',
     icon: 'pinball',
     rewardLabel: '+1 Guard',
-    description: 'Elastic round pegs primed for joyful chain-pings and bank shots.',
-  },
-  {
-    id: 'twin_pockets',
-    title: 'Twin Pockets',
-    tag: 'ARENA',
-    accent: 'plum',
-    icon: 'pocket',
-    rewardLabel: '+1 HP',
-    description: 'Wide corner voids plus mid-wall pockets for swift knock-outs.',
+    description: 'Packed with giant super-bouncy bumpers for wild ricochets.',
+    previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+      <path d="M16 74 L16 32 Q16 8 60 8 Q104 8 104 32 L104 74" fill="none" stroke="rgba(217,93,57,0.28)" stroke-width="1.5" stroke-dasharray="4 3"/>
+      ${SVG_CORNER_HOLES(6.5)}
+      <circle cx="60" cy="18" r="6.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="60" cy="18" r="3.6" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="38" cy="30" r="6.2" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="38" cy="30" r="3.3" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="82" cy="30" r="6.2" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="82" cy="30" r="3.3" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="28" cy="46" r="5.6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="28" cy="46" r="3" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="92" cy="46" r="5.6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="92" cy="46" r="3" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="40" cy="61" r="6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="40" cy="61" r="3.2" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="80" cy="61" r="6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="80" cy="61" r="3.2" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="60" cy="45" r="3" fill="#E5A93B" stroke="#257A57" stroke-width="1.2"/>
+    </svg>`,
   },
   {
     id: 'alley',
-    title: 'Bank Alley',
+    title: 'Twin Walls',
     tag: 'ARENA',
     accent: 'cobalt',
     icon: 'pillar',
-    rewardLabel: '+Gem & Chime',
-    description: 'Twin stone pillars framing fast central corridors and a boost strip.',
+    rewardLabel: '+Extra Bomb',
+    description: 'Two stone walls block lasers, with a turbo lane straight up the middle.',
+    previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+      <line x1="50" y1="6" x2="50" y2="76" stroke="rgba(54,104,153,0.22)" stroke-width="1.2" stroke-dasharray="3 3"/>
+      <line x1="70" y1="6" x2="70" y2="76" stroke="rgba(54,104,153,0.22)" stroke-width="1.2" stroke-dasharray="3 3"/>
+      ${SVG_CORNER_HOLES(6.5)}
+      <rect x="53.5" y="27" width="13" height="33" rx="6.5" fill="#CFE6D8" stroke="#257A57" stroke-width="1.1"/>
+      <path d="M57.5 46l2.5-4 2.5 4" fill="none" stroke="#257A57" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M57.5 38l2.5-4 2.5 4" fill="none" stroke="#257A57" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="19" y="42" width="27" height="10" rx="5" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+      <rect x="74" y="28" width="27" height="10" rx="5" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+      <circle cx="60" cy="17" r="6" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="60" cy="17" r="3.2" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+    </svg>`,
+  },
+  {
+    id: 'six_pockets',
+    title: 'Six Pockets',
+    tag: 'ARENA',
+    accent: 'gold',
+    icon: 'pocket',
+    rewardLabel: '+1 Heart',
+    description: 'Pool table with 6 huge pockets and slick felt for long slides.',
+    previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+      <line x1="8" y1="60" x2="112" y2="60" stroke="rgba(30,36,43,0.18)" stroke-width="1.2"/>
+      <path d="M44 60 A16 14 0 0 0 76 60" fill="none" stroke="rgba(30,36,43,0.18)" stroke-width="1.2"/>
+      <circle cx="60" cy="22" r="2" fill="rgba(30,36,43,0.22)"/>
+      <circle cx="60" cy="41" r="2" fill="rgba(30,36,43,0.22)"/>
+      ${SVG_CORNER_HOLES(10)}
+      <circle cx="2" cy="41" r="8.5" fill="#232A32" stroke="#1E242B" stroke-width="1.6"/>
+      <circle cx="118" cy="41" r="8.5" fill="#232A32" stroke="#1E242B" stroke-width="1.6"/>
+      <circle cx="38" cy="31" r="5.5" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="38" cy="31" r="2.9" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="82" cy="31" r="5.5" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.5"/>
+      <circle cx="82" cy="31" r="2.9" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+    </svg>`,
   },
   {
     id: 'orbital',
-    title: 'Orbital Ring',
+    title: 'Spinning Ring',
     tag: 'ARENA',
-    accent: 'sage',
+    accent: 'ochre',
     icon: 'orbit',
     rewardLabel: '+1 Guard',
-    description: 'Central resonant bumper cluster ringed by harmonic chime pegs.',
-  },
-  {
-    id: 'chime_gallery',
-    title: 'Chime Gallery',
-    tag: 'ARENA',
-    accent: 'gold',
-    icon: 'chime',
-    rewardLabel: '+1 HP',
-    description: 'A musical scatter of speed-refreshing chimes with a launch lane.',
+    description: 'A ring of bumpers and speed bells slowly spins around the center.',
+    previewSvg: `<svg viewBox="0 0 120 82" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
+      <circle cx="60" cy="41" r="25" fill="none" stroke="rgba(217,155,38,0.55)" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <path d="M55 16 l4-2.5 l-1 5" fill="rgba(217,155,38,0.75)"/>
+      <path d="M65 66 l-4 2.5 l1-5" fill="rgba(217,155,38,0.75)"/>
+      ${SVG_CORNER_HOLES(6.5)}
+      <circle cx="60" cy="41" r="7.5" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.6"/>
+      <circle cx="60" cy="41" r="4" fill="#D95D39" stroke="#1E242B" stroke-width="1"/>
+      <circle cx="85" cy="41" r="5" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+      <circle cx="85" cy="41" r="2.5" fill="#D95D39"/>
+      <circle cx="47.5" cy="19.3" r="5" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+      <circle cx="47.5" cy="19.3" r="2.5" fill="#D95D39"/>
+      <circle cx="47.5" cy="62.7" r="5" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+      <circle cx="47.5" cy="62.7" r="2.5" fill="#D95D39"/>
+      <circle cx="72.5" cy="19.3" r="4" fill="#F2E2BA" stroke="#257A57" stroke-width="1.3" stroke-dasharray="2 2"/>
+      <circle cx="35" cy="41" r="4" fill="#F2E2BA" stroke="#257A57" stroke-width="1.3" stroke-dasharray="2 2"/>
+      <circle cx="72.5" cy="62.7" r="4" fill="#F2E2BA" stroke="#257A57" stroke-width="1.3" stroke-dasharray="2 2"/>
+    </svg>`,
   },
 ];
 

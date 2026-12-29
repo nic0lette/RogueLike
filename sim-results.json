@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-29T20:27:40.435Z",
+  "timestamp": "2026-12-29T21:26:19.600Z",
   "seedsPerGame": 150,
   "upgradeChecks": {
     "vector": {
@@ -27,20 +27,20 @@
     {
       "game": "vector",
       "seeds": 150,
-      "randomWinRate": 0.113,
-      "smartWinRate": 0.953,
-      "skillDelta": 0.84,
-      "avgTurnsSmart": 28.45,
-      "avgStageSmart": 6.95,
-      "modTriggersPerTurn": 5.74,
-      "maxChain": 47,
+      "randomWinRate": 0.153,
+      "smartWinRate": 0.933,
+      "skillDelta": 0.78,
+      "avgTurnsSmart": 28.81,
+      "avgStageSmart": 6.83,
+      "modTriggersPerTurn": 4.86,
+      "maxChain": 49,
       "uniqueWinningMods": 24,
       "totalMods": 24,
       "crashes": 0,
       "softlocks": 0,
       "maxShotSeconds": 5,
       "warnings": [],
-      "elapsedMs": 72806
+      "elapsedMs": 75740
     },
     {
       "game": "glide",
@@ -59,7 +59,7 @@
       "unreachableRooms": 0,
       "previewParityErrors": 0,
       "warnings": [],
-      "elapsedMs": 6317
+      "elapsedMs": 6247
     },
     {
       "game": "cascade",
@@ -76,7 +76,7 @@
       "crashes": 0,
       "softlocks": 0,
       "warnings": [],
-      "elapsedMs": 4735
+      "elapsedMs": 4165
     },
     {
       "game": "loop",
@@ -94,7 +94,7 @@
       "softlocks": 0,
       "displacementBugFixed": true,
       "warnings": [],
-      "elapsedMs": 518
+      "elapsedMs": 523
     }
   ]
 }

@@ -29,6 +29,7 @@ export interface RouteOption {
   icon: string;
   rewardLabel: string;
   description: string;
+  previewSvg?: string;
 }
 
 export interface StatusAction {

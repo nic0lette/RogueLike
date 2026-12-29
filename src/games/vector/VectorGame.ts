@@ -766,7 +766,7 @@ class VectorGame implements GamePrototype {
     roundedRectPath(ctx, ARENA.x, ARENA.y, ARENA.w, ARENA.h, ARENA.r);
     ctx.clip();
 
-    // Drafting grid dots & subtle center marks
+    // Drafting grid dots & unique board tabletop markings
     ctx.fillStyle = 'rgba(30, 36, 43, 0.08)';
     for (let gx = ARENA.x + 27; gx < ARENA.right - 10; gx += 30) {
       for (let gy = ARENA.y + 26; gy < ARENA.bottom - 10; gy += 30) {
@@ -775,15 +775,7 @@ class VectorGame implements GamePrototype {
         ctx.fill();
       }
     }
-    ctx.strokeStyle = 'rgba(30, 36, 43, 0.08)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(ARENA.x + 18, ARENA.cy);
-    ctx.lineTo(ARENA.right - 18, ARENA.cy);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(ARENA.cx, ARENA.cy, 44, 0, Math.PI * 2);
-    ctx.stroke();
+    this.drawBoardMarkings(ctx);
 
     // Spike Wall edge teeth
     if (this.sim.has('SPIKE_WALLS')) {
@@ -877,24 +869,30 @@ class VectorGame implements GamePrototype {
       ctx.restore();
     }
 
-    // Void Pockets (corner + mid-wall in twin_pockets)
+    // Void Pockets (corner, mid-wall in six_pockets/boss pit, giant center pit in center_pit)
     for (const p of this.sim.pockets) {
       ctx.save();
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r + 7, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(30, 36, 43, 0.12)';
+      ctx.fillStyle = p.isInterior ? 'rgba(217, 93, 57, 0.14)' : 'rgba(30, 36, 43, 0.12)';
       ctx.fill();
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fillStyle = PALETTE.voidWell;
       ctx.fill();
       ctx.strokeStyle = PALETTE.ink;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = p.isInterior ? 2.6 : 2;
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r * 0.62, 0, Math.PI * 2);
       ctx.fillStyle = '#15191E';
       ctx.fill();
+      if (p.isInterior) {
+        ctx.strokeStyle = 'rgba(217, 93, 57, 0.58)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -1147,6 +1145,137 @@ class VectorGame implements GamePrototype {
     }
 
     ctx.restore();
+    ctx.restore();
+  }
+
+  private drawBoardMarkings(ctx: CanvasRenderingContext2D): void {
+    const arch = this.sim.roomArchetype;
+    const ox = ARENA.x;
+    const oy = ARENA.y;
+    const aw = ARENA.w;
+
+    ctx.save();
+    if (arch === 'center_pit') {
+      const cy = ARENA.cy - 14;
+      ctx.strokeStyle = 'rgba(217, 93, 57, 0.28)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.arc(ARENA.cx, cy, 62, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.08)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(ARENA.cx, cy, 88, 0, Math.PI * 2);
+      ctx.moveTo(ox + 26, cy);
+      ctx.lineTo(ARENA.right - 26, cy);
+      ctx.moveTo(ARENA.cx, oy + 46);
+      ctx.lineTo(ARENA.cx, ARENA.bottom - 46);
+      ctx.stroke();
+    } else if (arch === 'speed_track') {
+      ctx.strokeStyle = 'rgba(37, 122, 87, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([10, 6]);
+      roundedRectPath(ctx, ox + 34, oy + 46, aw - 68, ARENA.bottom - 144 - (oy + 46), 44);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.07)';
+      ctx.lineWidth = 1.2;
+      roundedRectPath(ctx, ox + 64, oy + 76, aw - 128, ARENA.bottom - 174 - (oy + 76), 28);
+      ctx.stroke();
+    } else if (arch === 'pinball') {
+      ctx.strokeStyle = 'rgba(217, 93, 57, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.moveTo(ox + 34, ARENA.bottom - 70);
+      ctx.lineTo(ox + 34, oy + 165);
+      ctx.arc(ARENA.cx, oy + 165, aw / 2 - 34, Math.PI, 0, false);
+      ctx.lineTo(ARENA.right - 34, ARENA.bottom - 70);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.08)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(ox + 44, ARENA.bottom - 108);
+      ctx.lineTo(ARENA.cx - 48, ARENA.bottom - 42);
+      ctx.moveTo(ARENA.right - 44, ARENA.bottom - 108);
+      ctx.lineTo(ARENA.cx + 48, ARENA.bottom - 42);
+      ctx.stroke();
+    } else if (arch === 'alley') {
+      ctx.strokeStyle = 'rgba(54, 104, 153, 0.22)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(ARENA.cx - 28, oy + 24);
+      ctx.lineTo(ARENA.cx - 28, ARENA.bottom - 24);
+      ctx.moveTo(ARENA.cx + 28, oy + 24);
+      ctx.lineTo(ARENA.cx + 28, ARENA.bottom - 24);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.08)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(ox + 22, oy + 270);
+      ctx.lineTo(ARENA.cx - 32, oy + 270);
+      ctx.moveTo(ARENA.cx + 32, oy + 210);
+      ctx.lineTo(ARENA.right - 22, oy + 210);
+      ctx.stroke();
+    } else if (arch === 'six_pockets') {
+      const baulkY = ARENA.bottom - 122;
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.16)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(ox + 16, baulkY);
+      ctx.lineTo(ARENA.right - 16, baulkY);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ARENA.cx, baulkY, 54, 0, Math.PI, false);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(30, 36, 43, 0.18)';
+      for (const sy of [oy + 126, ARENA.cy, baulkY]) {
+        ctx.beginPath();
+        ctx.arc(ARENA.cx, sy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.06)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ox + 16, ARENA.cy);
+      ctx.lineTo(ARENA.right - 16, ARENA.cy);
+      ctx.stroke();
+    } else if (arch === 'orbital') {
+      const cy = this.sim.isBossStage() ? oy + 266 : oy + 246;
+      const ringR = this.sim.isBossStage() ? 84 : 88;
+      ctx.strokeStyle = 'rgba(217, 155, 38, 0.42)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([7, 5]);
+      ctx.lineDashOffset = -this.sim.time * 16;
+      ctx.beginPath();
+      ctx.arc(ARENA.cx, cy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.12)';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 12; i++) {
+        const a = (i * Math.PI * 2) / 12;
+        ctx.beginPath();
+        ctx.moveTo(ARENA.cx + Math.cos(a) * (ringR - 6), cy + Math.sin(a) * (ringR - 6));
+        ctx.lineTo(ARENA.cx + Math.cos(a) * (ringR + 6), cy + Math.sin(a) * (ringR + 6));
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.08)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(ARENA.x + 18, ARENA.cy);
+      ctx.lineTo(ARENA.right - 18, ARENA.cy);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ARENA.cx, ARENA.cy, 44, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 

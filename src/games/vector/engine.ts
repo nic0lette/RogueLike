@@ -66,6 +66,14 @@ export type VectorPhase =
 
 export type EnemyKind = 'stepper' | 'block' | 'charger' | 'sniper' | 'splitter' | 'boss';
 
+export interface OrbitSpec {
+  cx: number;
+  cy: number;
+  orbitR: number;
+  angle: number;
+  speed: number;
+}
+
 export interface Pocket {
   id: string;
   x: number;
@@ -74,6 +82,7 @@ export interface Pocket {
   nx: number;
   ny: number;
   isCorner: boolean;
+  isInterior?: boolean;
 }
 
 export interface Obstacle {
@@ -85,6 +94,7 @@ export interface Obstacle {
   temp: boolean;
   ttl: number;
   pulse: number;
+  orbit?: OrbitSpec;
 }
 
 export interface ChimePeg {
@@ -94,6 +104,7 @@ export interface ChimePeg {
   r: number;
   noteIdx: number;
   pingFlash: number;
+  orbit?: OrbitSpec;
 }
 
 export interface BoostLane {
@@ -388,8 +399,8 @@ function pointInBoostLane(px: number, py: number, lane: BoostLane, pad = 4): boo
   return Math.abs(along) <= lane.len * 0.5 + pad && Math.abs(across) <= lane.w * 0.5 + pad;
 }
 
-function buildPockets(archetypeId: string): Pocket[] {
-  const cr = archetypeId === 'twin_pockets' ? 30 : 26;
+function buildPockets(archetypeId: string, isBoss = false): Pocket[] {
+  const cr = archetypeId === 'six_pockets' ? 34 : archetypeId === 'center_pit' ? 24 : 26;
   const s = Math.SQRT1_2;
   const pockets: Pocket[] = [
     { id: 'TL', x: ARENA.x, y: ARENA.y, r: cr, nx: s, ny: s, isCorner: true },
@@ -397,11 +408,29 @@ function buildPockets(archetypeId: string): Pocket[] {
     { id: 'BL', x: ARENA.x, y: ARENA.bottom, r: cr, nx: s, ny: -s, isCorner: true },
     { id: 'BR', x: ARENA.right, y: ARENA.bottom, r: cr, nx: -s, ny: -s, isCorner: true },
   ];
-  if (archetypeId === 'twin_pockets') {
+  if (archetypeId === 'six_pockets') {
     pockets.push(
-      { id: 'ML', x: ARENA.x, y: ARENA.cy, r: 20, nx: 1, ny: 0, isCorner: false },
-      { id: 'MR', x: ARENA.right, y: ARENA.cy, r: 20, nx: -1, ny: 0, isCorner: false }
+      { id: 'ML', x: ARENA.x, y: ARENA.cy, r: 25, nx: 1, ny: 0, isCorner: false },
+      { id: 'MR', x: ARENA.right, y: ARENA.cy, r: 25, nx: -1, ny: 0, isCorner: false }
     );
+  } else if (archetypeId === 'center_pit') {
+    if (isBoss) {
+      pockets.push(
+        { id: 'ML', x: ARENA.x, y: ARENA.cy, r: 24, nx: 1, ny: 0, isCorner: false },
+        { id: 'MR', x: ARENA.right, y: ARENA.cy, r: 24, nx: -1, ny: 0, isCorner: false }
+      );
+    } else {
+      pockets.push({
+        id: 'CENTER',
+        x: ARENA.cx,
+        y: ARENA.cy - 14,
+        r: 38,
+        nx: 0,
+        ny: 1,
+        isCorner: false,
+        isInterior: true,
+      });
+    }
   }
   return pockets;
 }
@@ -600,6 +629,74 @@ export class VectorSim {
     return Math.max(0, OVERTIME_DAMAGE_TURN - this.stageTurn);
   }
 
+  private getPlayerDragBase(): number {
+    return this.roomArchetype === 'six_pockets' ? 0.36 : PLAYER_DRAG_BASE;
+  }
+
+  private getEnemyDragBase(): number {
+    return this.roomArchetype === 'six_pockets' ? 0.34 : ENEMY_DRAG_BASE;
+  }
+
+  private getBumperRestitution(hasPinballCoil: boolean): number {
+    if (this.roomArchetype === 'pinball') return hasPinballCoil ? 1.26 : 1.22;
+    return hasPinballCoil ? 1.16 : 1.08;
+  }
+
+  private getEnemyBumperRestitution(): number {
+    return this.roomArchetype === 'pinball' ? 1.3 : 1.16;
+  }
+
+  private getBoostAccelMult(): number {
+    return this.roomArchetype === 'speed_track' ? 1.3 : 1.0;
+  }
+
+  private deflectFromInteriorPockets(tx: number, ty: number, r: number): { x: number; y: number } {
+    let x = tx;
+    let y = ty;
+    for (const pkt of this.pockets) {
+      if (!pkt.isInterior) continue;
+      const dx = x - pkt.x;
+      const dy = y - pkt.y;
+      const d = Math.hypot(dx, dy);
+      const minD = pkt.r + r + 6;
+      if (d < minD) {
+        const n = d > 1e-4 ? { x: dx / d, y: dy / d } : { x: 0, y: 1 };
+        x = clamp(pkt.x + n.x * minD, ARENA.x + r + 6, ARENA.right - r - 6);
+        y = clamp(pkt.y + n.y * minD, ARENA.y + r + 6, ARENA.bottom - r - 6);
+      }
+    }
+    return { x, y };
+  }
+
+  private bounceOffPockets(body: { x: number; y: number; vx: number; vy: number; r: number }): void {
+    for (const pkt of this.pockets) {
+      const dx = body.x - pkt.x;
+      const dy = body.y - pkt.y;
+      const d = Math.hypot(dx, dy);
+      if (pkt.isInterior) {
+        if (d < pkt.r + body.r && d > 1e-4) {
+          const nx = dx / d;
+          const ny = dy / d;
+          const dot = body.vx * nx + body.vy * ny;
+          if (dot < 0) {
+            body.vx = (body.vx - 2 * dot * nx) * WALL_RESTITUTION;
+            body.vy = (body.vy - 2 * dot * ny) * WALL_RESTITUTION;
+          }
+          body.x = pkt.x + nx * (pkt.r + body.r + 0.6);
+          body.y = pkt.y + ny * (pkt.r + body.r + 0.6);
+        }
+      } else if (d < pkt.r + body.r * 0.55) {
+        const dot = body.vx * pkt.nx + body.vy * pkt.ny;
+        if (dot < 0) {
+          body.vx = (body.vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
+          body.vy = (body.vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
+        }
+        body.x = pkt.x + pkt.nx * (pkt.r + body.r * 0.65);
+        body.y = pkt.y + pkt.ny * (pkt.r + body.r * 0.65);
+      }
+    }
+  }
+
   startNewRun(seedCode?: string, cozy = false, skipStarterMod = false): void {
     this.seedCode = normalizeSeedCode(seedCode);
     this.rng = createRNG(this.seedCode);
@@ -676,7 +773,7 @@ export class VectorSim {
     if (chosen.id === 'pinball' || chosen.id === 'orbital') {
       this.tempShields = Math.min(1, this.tempShields + 1);
       this.emit({ type: 'guard_gain', x: this.player.x, y: this.player.y });
-    } else if (chosen.id === 'twin_pockets' || chosen.id === 'chime_gallery') {
+    } else if (chosen.id === 'center_pit' || chosen.id === 'speed_track' || chosen.id === 'six_pockets') {
       this.hp = Math.min(this.maxHp, this.hp + 1);
     } else if (chosen.id === 'alley') {
       this.bonusChime = true;
@@ -717,21 +814,38 @@ export class VectorSim {
     this.opts.onOfferRoutes?.(routes, subtitle);
   }
 
-  private makeObstacle(kind: 'bumper' | 'pillar', x: number, y: number, r: number, temp = false, ttl = 99): Obstacle {
+  private makeObstacle(
+    kind: 'bumper' | 'pillar',
+    x: number,
+    y: number,
+    r: number,
+    temp = false,
+    ttl = 99,
+    orbit?: OrbitSpec
+  ): Obstacle {
     return {
       id: this.nextId++,
       kind,
-      x: Math.round(x),
-      y: Math.round(y),
+      x: orbit ? x : Math.round(x),
+      y: orbit ? y : Math.round(y),
       r,
       temp,
       ttl,
       pulse: 0,
+      orbit,
     };
   }
 
-  private makeChime(x: number, y: number, noteIdx: number): ChimePeg {
-    return { id: this.nextId++, x: Math.round(x), y: Math.round(y), r: CHIME_R, noteIdx: noteIdx % 8, pingFlash: 0 };
+  private makeChime(x: number, y: number, noteIdx: number, orbit?: OrbitSpec): ChimePeg {
+    return {
+      id: this.nextId++,
+      x: orbit ? x : Math.round(x),
+      y: orbit ? y : Math.round(y),
+      r: CHIME_R,
+      noteIdx: noteIdx % 8,
+      pingFlash: 0,
+      orbit,
+    };
   }
 
   private makeBoostLane(x: number, y: number, angle: number, len = 88, w = 26): BoostLane {
@@ -876,7 +990,7 @@ export class VectorSim {
 
     const archetypeId = this.stage === 1 ? 'classic' : this.roomArchetype || 'pinball';
     this.roomArchetype = archetypeId;
-    this.pockets = buildPockets(archetypeId);
+    this.pockets = buildPockets(archetypeId, this.isBossStage());
     this.obstacles = [];
     this.chimes = [];
     this.boostLanes = [];
@@ -900,16 +1014,25 @@ export class VectorSim {
         this.makeChime(ARENA.cx, oy + 356, 2)
       );
       if (archetypeId === 'pinball') {
-        this.obstacles.push(this.makeObstacle('bumper', ARENA.cx, oy + 318, 14));
-      } else if (archetypeId === 'orbital') {
-        this.chimes.push(
-          this.makeChime(ox + 114, oy + 206, 1),
-          this.makeChime(ox + aw - 114, oy + 206, 3),
-          this.makeChime(ox + 114, oy + 324, 4),
-          this.makeChime(ox + aw - 114, oy + 324, 5)
+        this.obstacles.push(
+          this.makeObstacle('bumper', ARENA.cx, oy + 318, 15),
+          this.makeObstacle('bumper', ox + 64, oy + 368, 14),
+          this.makeObstacle('bumper', ox + aw - 64, oy + 368, 14)
         );
-      } else if (archetypeId === 'chime_gallery' || archetypeId === 'alley') {
-        this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 365, -Math.PI / 2, 86, 26));
+      } else if (archetypeId === 'orbital') {
+        const ringCy = oy + 266;
+        for (let i = 0; i < 4; i++) {
+          const a = (i * Math.PI * 2) / 4;
+          const orb: OrbitSpec = { cx: ARENA.cx, cy: ringCy, orbitR: 84, angle: a, speed: 0.45 };
+          this.chimes.push(this.makeChime(orb.cx + Math.cos(a) * orb.orbitR, orb.cy + Math.sin(a) * orb.orbitR, i + 1, orb));
+        }
+      } else if (archetypeId === 'speed_track') {
+        this.boostLanes.push(
+          this.makeBoostLane(ox + 34, oy + 280, -Math.PI / 2, 180, 24),
+          this.makeBoostLane(ox + aw - 34, oy + 280, -Math.PI / 2, 180, 24)
+        );
+      } else if (archetypeId === 'alley') {
+        this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 342, -Math.PI / 2, 118, 30));
       }
       this.gems.push(this.makeGem(ox + 58, oy + 178), this.makeGem(ox + aw - 58, oy + 178));
 
@@ -934,6 +1057,7 @@ export class VectorSim {
           const x = this.rng.float(ox + 48, ox + aw - 48);
           const y = this.rng.float(oy + 64, yMax);
           if (!this.clearOfGeometry(x, y, spec.r, 15)) continue;
+          if (archetypeId === 'orbital' && Math.abs(dist(x, y, ARENA.cx, oy + 246) - 88) < spec.r + 18) continue;
           if (dist(x, y, this.player.x, this.player.y) < 130) continue;
           if (this.enemies.some((e) => dist(x, y, e.x, e.y) < spec.r + e.r + 18)) continue;
           this.enemies.push(this.createEnemy(item.kind, Math.round(x), Math.round(y), item.hp));
@@ -1026,77 +1150,80 @@ export class VectorSim {
     const oy = ARENA.y;
     const aw = ARENA.w;
 
-    if (archetypeId === 'pinball') {
-      const presets = [
-        { x: ox + 104, y: oy + 168 },
-        { x: ox + aw - 104, y: oy + 168 },
-        { x: ARENA.cx, y: oy + 258 },
-        { x: ox + 104, y: oy + 350 },
-        { x: ox + aw - 104, y: oy + 350 },
-      ];
-      const count = this.rng.chance(0.55) ? 5 : 4;
-      for (let i = 0; i < count; i++) {
-        const p = presets[i];
-        this.obstacles.push(
-          this.makeObstacle('bumper', p.x + this.rng.float(-8, 8), p.y + this.rng.float(-8, 8), 15)
-        );
-      }
-      this.chimes.push(this.makeChime(ARENA.cx, oy + 124, 0), this.makeChime(ARENA.cx, oy + 388, 2));
-      if (this.rng.chance(0.5)) {
-        this.boostLanes.push(this.makeBoostLane(ox + 58, oy + 260, -Math.PI / 2, 92, 24));
-      }
-    } else if (archetypeId === 'twin_pockets') {
+    if (archetypeId === 'center_pit') {
+      const cy = ARENA.cy - 14;
       this.obstacles.push(
-        this.makeObstacle('bumper', ox + 118, oy + 214, 15),
-        this.makeObstacle('bumper', ox + aw - 118, oy + 214, 15),
-        this.makeObstacle('pillar', ARENA.cx, oy + 312, 17)
+        this.makeObstacle('bumper', ox + 68, cy, 16),
+        this.makeObstacle('bumper', ox + aw - 68, cy, 16)
       );
-      this.chimes.push(this.makeChime(ox + 70, oy + 150, 0), this.makeChime(ox + aw - 70, oy + 150, 2));
-      this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 214, this.rng.chance(0.5) ? 0 : Math.PI, 84, 24));
+      this.chimes.push(this.makeChime(ARENA.cx, oy + 122, 0), this.makeChime(ARENA.cx, oy + 382, 2));
+      this.gems.push(this.makeGem(ox + 96, cy - 66), this.makeGem(ox + aw - 96, cy + 66));
+    } else if (archetypeId === 'speed_track') {
+      const dir = this.rng.chance(0.5) ? 1 : -1;
+      this.boostLanes.push(
+        this.makeBoostLane(ox + 34, oy + 256, dir > 0 ? -Math.PI / 2 : Math.PI / 2, 240, 24),
+        this.makeBoostLane(ox + aw - 34, oy + 256, dir > 0 ? Math.PI / 2 : -Math.PI / 2, 240, 24),
+        this.makeBoostLane(ARENA.cx, oy + 46, dir > 0 ? 0 : Math.PI, 165, 24),
+        this.makeBoostLane(ARENA.cx, oy + 392, dir > 0 ? Math.PI : 0, 165, 24)
+      );
+      this.obstacles.push(
+        this.makeObstacle('pillar', ARENA.cx - 46, oy + 225, 17),
+        this.makeObstacle('pillar', ARENA.cx + 46, oy + 225, 17)
+      );
+      this.chimes.push(this.makeChime(ox + 74, oy + 110, 0), this.makeChime(ox + aw - 74, oy + 340, 3));
+    } else if (archetypeId === 'pinball') {
+      this.obstacles.push(
+        // Top triangle
+        this.makeObstacle('bumper', ARENA.cx, oy + 118, 18),
+        this.makeObstacle('bumper', ox + 102, oy + 178, 17),
+        this.makeObstacle('bumper', ox + aw - 102, oy + 178, 17),
+        // Mid flanks
+        this.makeObstacle('bumper', ox + 76, oy + 272, 16),
+        this.makeObstacle('bumper', ox + aw - 76, oy + 272, 16),
+        // Lower kickers
+        this.makeObstacle('bumper', ox + 102, oy + 368, 17),
+        this.makeObstacle('bumper', ox + aw - 102, oy + 368, 17)
+      );
+      this.chimes.push(this.makeChime(ARENA.cx, oy + 245, 0), this.makeChime(ARENA.cx, oy + 335, 3));
     } else if (archetypeId === 'alley') {
       this.obstacles.push(
-        this.makeObstacle('pillar', ox + 108, oy + 220, 19),
-        this.makeObstacle('pillar', ox + aw - 108, oy + 220, 19),
-        this.makeObstacle('pillar', ox + 108, oy + 316, 17),
-        this.makeObstacle('pillar', ox + aw - 108, oy + 316, 17),
-        this.makeObstacle('bumper', ARENA.cx, oy + 148, 15)
+        // Left horizontal stone wall
+        this.makeObstacle('pillar', ox + 68, oy + 270, 16),
+        this.makeObstacle('pillar', ox + 98, oy + 270, 16),
+        this.makeObstacle('pillar', ox + 128, oy + 270, 16),
+        // Right horizontal stone wall
+        this.makeObstacle('pillar', ox + aw - 128, oy + 210, 16),
+        this.makeObstacle('pillar', ox + aw - 98, oy + 210, 16),
+        this.makeObstacle('pillar', ox + aw - 68, oy + 210, 16),
+        // Top rebound bumper
+        this.makeObstacle('bumper', ARENA.cx, oy + 112, 17)
       );
-      this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 268, -Math.PI / 2, 108, 28));
-      this.chimes.push(this.makeChime(ox + 52, oy + 268, 1), this.makeChime(ox + aw - 52, oy + 268, 3));
+      this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 266, -Math.PI / 2, 158, 34));
+      this.chimes.push(this.makeChime(ox + 44, oy + 185, 1), this.makeChime(ox + aw - 44, oy + 315, 3));
+    } else if (archetypeId === 'six_pockets') {
+      this.obstacles.push(
+        this.makeObstacle('bumper', ox + 114, oy + 195, 15),
+        this.makeObstacle('bumper', ox + aw - 114, oy + 195, 15)
+      );
+      this.chimes.push(this.makeChime(ARENA.cx, oy + 126, 0), this.makeChime(ARENA.cx, oy + 356, 2));
     } else if (archetypeId === 'orbital') {
-      const cy = oy + 250;
-      this.obstacles.push(
-        this.makeObstacle('bumper', ARENA.cx, cy, 18),
-        this.makeObstacle('bumper', ARENA.cx - 72, cy - 16, 14),
-        this.makeObstacle('bumper', ARENA.cx + 72, cy - 16, 14)
-      );
-      const ringR = 84;
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI * 2) / 6 - Math.PI / 2;
-        const x = clamp(ARENA.cx + Math.cos(a) * ringR, ox + 42, ox + aw - 42);
-        const y = clamp(cy + Math.sin(a) * ringR, oy + 72, ARENA.bottom - 120);
-        if (this.obstacles.every((o) => dist(x, y, o.x, o.y) >= o.r + 18)) {
-          this.chimes.push(this.makeChime(x, y, i));
-        }
+      const cx = ARENA.cx;
+      const cy = oy + 246;
+      const ringR = 88;
+      const speed = 0.42;
+      this.obstacles.push(this.makeObstacle('bumper', cx, cy, 20));
+      for (let i = 0; i < 3; i++) {
+        const bAng = (i * Math.PI * 2) / 3;
+        const bOrb: OrbitSpec = { cx, cy, orbitR: ringR, angle: bAng, speed };
+        this.obstacles.push(
+          this.makeObstacle('bumper', cx + Math.cos(bAng) * ringR, cy + Math.sin(bAng) * ringR, 14, false, 99, bOrb)
+        );
+        const cAng = bAng + Math.PI / 3;
+        const cOrb: OrbitSpec = { cx, cy, orbitR: ringR, angle: cAng, speed };
+        this.chimes.push(
+          this.makeChime(cx + Math.cos(cAng) * ringR, cy + Math.sin(cAng) * ringR, i * 2, cOrb)
+        );
       }
-    } else if (archetypeId === 'chime_gallery') {
-      this.obstacles.push(
-        this.makeObstacle('bumper', ox + 90, oy + 190, 15),
-        this.makeObstacle('bumper', ox + aw - 90, oy + 190, 15)
-      );
-      this.boostLanes.push(this.makeBoostLane(ARENA.cx, oy + 306, -Math.PI / 2, 112, 28));
-      const pts = [
-        { x: ARENA.cx, y: oy + 116 },
-        { x: ox + 92, y: oy + 268 },
-        { x: ox + aw - 92, y: oy + 268 },
-        { x: ox + 128, y: oy + 198 },
-        { x: ox + aw - 128, y: oy + 198 },
-        { x: ox + 90, y: oy + 356 },
-        { x: ox + aw - 90, y: oy + 356 },
-      ];
-      pts.forEach((pt, i) => {
-        this.chimes.push(this.makeChime(pt.x + this.rng.float(-6, 6), pt.y + this.rng.float(-6, 6), i));
-      });
     } else {
       // Stage 1: Welcoming classic tabletop with 2 elastic bumpers, chimes, and a central boost strip
       this.obstacles.push(
@@ -1252,10 +1379,13 @@ export class VectorSim {
         const baseStep = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
         const stepDist = baseStep + Math.min(125, overtime * 24);
         const d = Math.min(stepDist, Math.max(0, n.d - (e.r + this.player.r - 2)));
+        const rawTx = clamp(e.x + n.x * d, ARENA.x + e.r + 6, ARENA.right - e.r - 6);
+        const rawTy = clamp(e.y + n.y * d, ARENA.y + e.r + 6, ARENA.bottom - e.r - 6);
+        const safeT = this.deflectFromInteriorPockets(rawTx, rawTy, e.r);
         e.intent = {
           type: 'step',
-          targetX: clamp(e.x + n.x * d, ARENA.x + e.r + 6, ARENA.right - e.r - 6),
-          targetY: clamp(e.y + n.y * d, ARENA.y + e.r + 6, ARENA.bottom - e.r - 6),
+          targetX: safeT.x,
+          targetY: safeT.y,
           dirX: n.x,
           dirY: n.y,
         };
@@ -1386,7 +1516,7 @@ export class VectorSim {
     const maxFrames = 145;
     for (let i = 0; i < maxFrames; i++) {
       tElapsed += dt;
-      const dampBase = tElapsed > SOFT_DAMP_START ? 0.06 : PLAYER_DRAG_BASE;
+      const dampBase = tElapsed > SOFT_DAMP_START ? 0.06 : this.getPlayerDragBase();
 
       let stopAfterFrame = false;
       for (let s = 0; s < previewSubsteps; s++) {
@@ -1396,10 +1526,11 @@ export class VectorSim {
         }
 
         // Boost lanes
+        const pBoost = 980 * this.getBoostAccelMult() * subDt;
         for (const lane of this.boostLanes) {
           if (pointInBoostLane(x, y, lane, 4)) {
-            vx += lane.dirX * 980 * subDt;
-            vy += lane.dirY * 980 * subDt;
+            vx += lane.dirX * pBoost;
+            vy += lane.dirY * pBoost;
             const spd = Math.hypot(vx, vy);
             if (spd > MAX_SPEED) {
               vx = (vx / spd) * MAX_SPEED;
@@ -1449,18 +1580,13 @@ export class VectorSim {
           vy = 0;
         }
 
-        // Void pocket lip bounce (matches player physics)
-        for (const pkt of this.pockets) {
-          if (dist(x, y, pkt.x, pkt.y) < pkt.r + r * 0.55) {
-            const dot = vx * pkt.nx + vy * pkt.ny;
-            if (dot < 0) {
-              vx = (vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
-              vy = (vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
-            }
-            x = pkt.x + pkt.nx * (pkt.r + r * 0.65);
-            y = pkt.y + pkt.ny * (pkt.r + r * 0.65);
-          }
-        }
+        // Void pocket lip bounce (matches player physics, including interior pits!)
+        const pBody = { x, y, vx, vy, r };
+        this.bounceOffPockets(pBody);
+        x = pBody.x;
+        y = pBody.y;
+        vx = pBody.vx;
+        vy = pBody.vy;
 
         // Walls & WARP_WALLS
         let bounced = false;
@@ -1532,7 +1658,7 @@ export class VectorSim {
             y = obs.y + ony * (r + obs.r + 0.5);
             const vn = vx * onx + vy * ony;
             if (vn < 0) {
-              const rest = obs.kind === 'bumper' ? (hasPinball ? 1.16 : 1.08) : 0.94;
+              const rest = obs.kind === 'bumper' ? this.getBumperRestitution(hasPinball) : 0.94;
               vx -= (1 + rest) * vn * onx;
               vy -= (1 + rest) * vn * ony;
               if (obs.kind === 'bumper' && hasPinball) {
@@ -1794,10 +1920,11 @@ export class VectorSim {
     let warps = 0;
 
     for (let i = 0; i < 85; i++) {
+      const mBoost = 850 * this.getBoostAccelMult() * dt;
       for (const lane of this.boostLanes) {
         if (pointInBoostLane(x, y, lane, 4)) {
-          vx += lane.dirX * 850 * dt;
-          vy += lane.dirY * 850 * dt;
+          vx += lane.dirX * mBoost;
+          vy += lane.dirY * mBoost;
           const spd = Math.hypot(vx, vy);
           if (spd > MAX_SPEED) {
             vx = (vx / spd) * MAX_SPEED;
@@ -1807,17 +1934,12 @@ export class VectorSim {
       }
       x += vx * dt;
       y += vy * dt;
-      for (const pkt of this.pockets) {
-        if (dist(x, y, pkt.x, pkt.y) < pkt.r + r * 0.55) {
-          const dot = vx * pkt.nx + vy * pkt.ny;
-          if (dot < 0) {
-            vx = (vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
-            vy = (vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
-          }
-          x = pkt.x + pkt.nx * (pkt.r + r * 0.65);
-          y = pkt.y + pkt.ny * (pkt.r + r * 0.65);
-        }
-      }
+      const mBody = { x, y, vx, vy, r };
+      this.bounceOffPockets(mBody);
+      x = mBody.x;
+      y = mBody.y;
+      vx = mBody.vx;
+      vy = mBody.vy;
       let hit = false;
       if (hasWarp && warps < MAX_ORB_PORTAL_WARPS) {
         if (x < ARENA.x - 1) {
@@ -1870,7 +1992,7 @@ export class VectorSim {
         }
       }
       if (hit || i % 4 === 0) pts.push({ x, y });
-      const drag = Math.pow(PLAYER_DRAG_BASE, dt);
+      const drag = Math.pow(this.getPlayerDragBase(), dt);
       vx *= drag;
       vy *= drag;
       if (Math.hypot(vx, vy) < SETTLE_SPEED) break;
@@ -1895,7 +2017,7 @@ export class VectorSim {
         ? BOSS_SPIKE_SLAM_SPEED
         : SPIKE_WALL_SLAM_SPEED
       : WALL_SLAM_SPEED;
-    const drag = Math.pow(ENEMY_DRAG_BASE, subDt);
+    const drag = Math.pow(this.getEnemyDragBase(), subDt);
     const path: { x: number; y: number }[] = [{ x, y }];
     let totalDist = 0;
 
@@ -1904,10 +2026,11 @@ export class VectorSim {
         const spd = Math.hypot(vx, vy);
         if (spd < 10) break;
 
+        const eBoost = 820 * this.getBoostAccelMult() * subDt;
         for (const lane of this.boostLanes) {
           if (pointInBoostLane(x, y, lane, 4)) {
-            vx += lane.dirX * 820 * subDt;
-            vy += lane.dirY * 820 * subDt;
+            vx += lane.dirX * eBoost;
+            vy += lane.dirY * eBoost;
             const ns = Math.hypot(vx, vy);
             if (ns > 560) {
               vx = (vx / ns) * 560;
@@ -1920,7 +2043,8 @@ export class VectorSim {
         if (enemy.kind !== 'boss' && spd >= 24) {
           for (const pkt of this.pockets) {
             const pd = dist(x, y, pkt.x, pkt.y);
-            if (pd < pkt.r + enemy.r + 18 && pd > 1e-3) {
+            const funPad = pkt.isInterior ? 20 : 18;
+            if (pd < pkt.r + enemy.r + funPad && pd > 1e-3) {
               vx += ((pkt.x - x) / pd) * 220 * subDt;
               vy += ((pkt.y - y) / pd) * 220 * subDt;
             }
@@ -1937,7 +2061,7 @@ export class VectorSim {
 
         // Pockets
         for (const pkt of this.pockets) {
-          if (dist(x, y, pkt.x, pkt.y) < pkt.r + 11) {
+          if (dist(x, y, pkt.x, pkt.y) < pkt.r + (pkt.isInterior ? 6 : 11)) {
             path.push({ x: pkt.x, y: pkt.y });
             if (enemy.kind === 'boss') {
               return { outcome: 'slam', dist: totalDist, path };
@@ -2128,6 +2252,39 @@ export class VectorSim {
     // Continuous satellite orbit around player
     this.orbiterAngle += safeDt * 4.8;
 
+    // Advance Spinning Ring orbiting bumpers & chimes
+    for (const o of this.obstacles) {
+      if (!o.orbit) continue;
+      o.orbit.angle += safeDt * o.orbit.speed;
+      o.x = o.orbit.cx + Math.cos(o.orbit.angle) * o.orbit.orbitR;
+      o.y = o.orbit.cy + Math.sin(o.orbit.angle) * o.orbit.orbitR;
+      if (this.phase !== 'ended') {
+        if (this.phase === 'aim') {
+          const pd = dist(this.player.x, this.player.y, o.x, o.y);
+          const pMin = this.player.r + o.r + 2;
+          if (pd < pMin && pd > 1e-4) {
+            this.player.x = clamp(o.x + ((this.player.x - o.x) / pd) * pMin, ARENA.x + this.player.r + 4, ARENA.right - this.player.r - 4);
+            this.player.y = clamp(o.y + ((this.player.y - o.y) / pd) * pMin, ARENA.y + this.player.r + 4, ARENA.bottom - this.player.r - 4);
+          }
+        }
+        for (const e of this.enemies) {
+          if (!e.alive) continue;
+          const ed = dist(e.x, e.y, o.x, o.y);
+          const eMin = e.r + o.r + 2;
+          if (ed < eMin && ed > 1e-4) {
+            e.x = clamp(o.x + ((e.x - o.x) / ed) * eMin, ARENA.x + e.r + 4, ARENA.right - e.r - 4);
+            e.y = clamp(o.y + ((e.y - o.y) / ed) * eMin, ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
+          }
+        }
+      }
+    }
+    for (const c of this.chimes) {
+      if (!c.orbit) continue;
+      c.orbit.angle += safeDt * c.orbit.speed;
+      c.x = c.orbit.cx + Math.cos(c.orbit.angle) * c.orbit.orbitR;
+      c.y = c.orbit.cy + Math.sin(c.orbit.angle) * c.orbit.orbitR;
+    }
+
     if (this.phase === 'shot') {
       this.stepShot(safeDt);
     } else if (this.phase === 'boomerang') {
@@ -2189,7 +2346,7 @@ export class VectorSim {
     }
 
     const subDt = dt / SUBSTEPS;
-    const dampBase = this.shotTime > SOFT_DAMP_START ? 0.06 : PLAYER_DRAG_BASE;
+    const dampBase = this.shotTime > SOFT_DAMP_START ? 0.06 : this.getPlayerDragBase();
 
     for (let s = 0; s < SUBSTEPS; s++) {
       this.tickCooldowns(subDt);
@@ -2267,7 +2424,7 @@ export class VectorSim {
 
   private stepPlayerPhysics(subDt: number, dampBase: number): void {
     const p = this.player;
-    this.applyBoostLanes(p, 'player', 980 * subDt, MAX_SPEED);
+    this.applyBoostLanes(p, 'player', 980 * this.getBoostAccelMult() * subDt, MAX_SPEED);
 
     const prevX = p.x;
     const prevY = p.y;
@@ -2300,19 +2457,8 @@ export class VectorSim {
       p.vy = 0;
     }
 
-    // Pockets (player bounces cleanly off pockets so WARP_WALLS side wrap stays distinct)
-    for (const pkt of this.pockets) {
-      const d = dist(p.x, p.y, pkt.x, pkt.y);
-      if (d < pkt.r + p.r * 0.55) {
-        const dot = p.vx * pkt.nx + p.vy * pkt.ny;
-        if (dot < 0) {
-          p.vx = (p.vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
-          p.vy = (p.vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
-        }
-        p.x = pkt.x + pkt.nx * (pkt.r + p.r * 0.65);
-        p.y = pkt.y + pkt.ny * (pkt.r + p.r * 0.65);
-      }
-    }
+    // Pockets (player bounces cleanly off edge & interior pockets so WARP_WALLS side wrap stays distinct)
+    this.bounceOffPockets(p);
 
     // Walls (with WARP_WALLS horizontal wrap)
     const minX = ARENA.x + p.r;
@@ -2365,7 +2511,7 @@ export class VectorSim {
         p.y = obs.y + ny * (p.r + obs.r + 0.5);
         const vn = p.vx * nx + p.vy * ny;
         if (vn < 0) {
-          const rest = obs.kind === 'bumper' ? (this.has('PINBALL_COIL') ? 1.16 : 1.08) : 0.94;
+          const rest = obs.kind === 'bumper' ? this.getBumperRestitution(this.has('PINBALL_COIL')) : 0.94;
           p.vx -= (1 + rest) * vn * nx;
           p.vy -= (1 + rest) * vn * ny;
           this.capSpeed(p);
@@ -2771,7 +2917,7 @@ export class VectorSim {
         }
       }
 
-      this.applyBoostLanes(orb, `orb:${orb.id}`, 900 * subDt, MAX_SPEED);
+      this.applyBoostLanes(orb, `orb:${orb.id}`, 900 * this.getBoostAccelMult() * subDt, MAX_SPEED);
       const prevX = orb.x;
       const prevY = orb.y;
       orb.x += orb.vx * subDt;
@@ -2796,17 +2942,7 @@ export class VectorSim {
 
       // Void pocket lip bounce on Echo/Ghost copies
       if (isHeavyCopy) {
-        for (const pkt of this.pockets) {
-          if (dist(orb.x, orb.y, pkt.x, pkt.y) < pkt.r + orb.r * 0.55) {
-            const dot = orb.vx * pkt.nx + orb.vy * pkt.ny;
-            if (dot < 0) {
-              orb.vx = (orb.vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
-              orb.vy = (orb.vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
-            }
-            orb.x = pkt.x + pkt.nx * (pkt.r + orb.r * 0.65);
-            orb.y = pkt.y + pkt.ny * (pkt.r + orb.r * 0.65);
-          }
-        }
+        this.bounceOffPockets(orb);
       }
 
       // Walls (+ WARP_WALLS & WALL_BEAM synergies on Echo/Ghost!)
@@ -2965,7 +3101,7 @@ export class VectorSim {
   }
 
   private stepEnemiesPhysics(subDt: number): void {
-    const eDrag = Math.pow(this.shotTime > SOFT_DAMP_START ? 0.06 : ENEMY_DRAG_BASE, subDt);
+    const eDrag = Math.pow(this.shotTime > SOFT_DAMP_START ? 0.06 : this.getEnemyDragBase(), subDt);
 
     // Continuous GRAVITY_SINK pull (now works in shot, boomerang, AND rest_settle!)
     if (this.gravityWells.length > 0) {
@@ -2992,13 +3128,14 @@ export class VectorSim {
         continue;
       }
 
-      this.applyBoostLanes(e, `e:${e.id}`, 820 * subDt, 560);
+      this.applyBoostLanes(e, `e:${e.id}`, 820 * this.getBoostAccelMult() * subDt, 560);
 
-      // Gentle Void Pocket lip funneling for moving non-boss enemies
+      // Gentle Void Pocket lip funneling for moving non-boss enemies (edge & interior pits)
       if (e.kind !== 'boss' && spd >= 24) {
         for (const pkt of this.pockets) {
           const pd = dist(e.x, e.y, pkt.x, pkt.y);
-          if (pd < pkt.r + e.r + 18 && pd > 1e-3) {
+          const funPad = pkt.isInterior ? 20 : 18;
+          if (pd < pkt.r + e.r + funPad && pd > 1e-3) {
             e.vx += ((pkt.x - e.x) / pd) * 220 * subDt;
             e.vy += ((pkt.y - e.y) / pd) * 220 * subDt;
           }
@@ -3013,12 +3150,14 @@ export class VectorSim {
       // Void pocket KO check (instant KO non-boss & suppresses Splitter split!)
       let fellInPocket = false;
       for (const pkt of this.pockets) {
-        if (dist(e.x, e.y, pkt.x, pkt.y) < pkt.r + 11) {
+        const catchR = pkt.r + (pkt.isInterior ? 6 : 11);
+        if (dist(e.x, e.y, pkt.x, pkt.y) < catchR) {
           if (e.kind === 'boss') {
-            e.x = pkt.x + pkt.nx * (pkt.r + e.r + 6);
-            e.y = pkt.y + pkt.ny * (pkt.r + e.r + 6);
-            e.vx = pkt.nx * 240;
-            e.vy = pkt.ny * 240;
+            const bn = pkt.isInterior ? normalize(e.x - pkt.x, e.y - pkt.y) : { x: pkt.nx, y: pkt.ny };
+            e.x = pkt.x + bn.x * (pkt.r + e.r + 6);
+            e.y = pkt.y + bn.y * (pkt.r + e.r + 6);
+            e.vx = bn.x * 240;
+            e.vy = bn.y * 240;
             this.crackBossShield(e);
             this.damageEnemy(e, 3, 'void', 0, 0);
           } else {
@@ -3087,7 +3226,7 @@ export class VectorSim {
           e.y = obs.y + ny * (e.r + obs.r + 0.5);
           const vn = e.vx * nx + e.vy * ny;
           if (vn < 0) {
-            const rest = obs.kind === 'bumper' ? 1.16 : 0.78;
+            const rest = obs.kind === 'bumper' ? this.getEnemyBumperRestitution() : 0.78;
             e.vx -= (1 + rest) * vn * nx;
             e.vy -= (1 + rest) * vn * ny;
             obs.pulse = 0.85;
@@ -3641,7 +3780,7 @@ export class VectorSim {
 
     for (let s = 0; s < SUBSTEPS; s++) {
       this.tickCooldowns(subDt);
-      this.stepOrbsPhysics(subDt, PLAYER_DRAG_BASE);
+      this.stepOrbsPhysics(subDt, this.getPlayerDragBase());
       this.stepMoonOrbit();
       this.stepEnemiesPhysics(subDt);
       this.resolveEnemyVsEnemy();
@@ -3728,8 +3867,13 @@ export class VectorSim {
         const maxD = Math.min(stepDist, Math.max(0, n.d - (e.r + this.player.r - 2)));
         const ray = this.castLaserRay(e.x, e.y, n.x, n.y, maxD + e.r, e.id);
         const d = Math.min(maxD, Math.max(0, ray.dist - e.r));
-        targetX = clamp(e.x + n.x * d, ARENA.x + e.r + 6, ARENA.right - e.r - 6);
-        targetY = clamp(e.y + n.y * d, ARENA.y + e.r + 6, ARENA.bottom - e.r - 6);
+        const safeT = this.deflectFromInteriorPockets(
+          clamp(e.x + n.x * d, ARENA.x + e.r + 6, ARENA.right - e.r - 6),
+          clamp(e.y + n.y * d, ARENA.y + e.r + 6, ARENA.bottom - e.r - 6),
+          e.r
+        );
+        targetX = safeT.x;
+        targetY = safeT.y;
         intent = { ...oldIntent, dirX: n.x, dirY: n.y, targetX, targetY };
       } else if (oldIntent.type === 'charge' || oldIntent.type === 'boss_charge') {
         const dashLen = oldIntent.dashLen ?? (e.kind === 'boss' ? 245 : 215);

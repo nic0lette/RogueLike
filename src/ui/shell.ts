@@ -607,6 +607,7 @@ export class LabShell {
           <div class="route-icon">${getUpgradeIconSvg(r.icon)}</div>
           <div class="route-title">${escapeHtml(r.title)}</div>
         </div>
+        ${r.previewSvg ? `<div class="route-preview" aria-hidden="true">${r.previewSvg}</div>` : ''}
         <div class="route-desc">${escapeHtml(r.description)}</div>
         <span class="route-reward">${escapeHtml(r.rewardLabel)}</span>
       `;
