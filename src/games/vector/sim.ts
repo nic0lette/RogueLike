@@ -1,6 +1,6 @@
 import { createRNG } from '../../core/prng';
 import type { RouteOption, UpgradeOffer } from '../../core/types';
-import { MAX_DRAG_PX, MAX_SHOT_SECONDS, TOTAL_STAGES, VectorSim } from './engine';
+import { ARENA, MAX_DRAG_PX, TOTAL_STAGES, VectorSim, type VectorPhase } from './engine';
 import { VECTOR_UPGRADES, VECTOR_UPGRADE_IDS } from './upgrades';
 
 export interface SimReport {
@@ -32,6 +32,7 @@ interface BotRunStats {
   stage: number;
   turns: number;
   modTriggers: number;
+  modTriggerCounts: Record<string, number>;
   bestChain: number;
   winningMods: string[];
   crashed: boolean;
@@ -49,7 +50,7 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
 
   const candidates: { angle: number; power: number }[] = [];
 
-  // Direct angles to every living enemy + fan offsets
+  // Direct angles to every living enemy + slight side offsets for pocket/domino nudges
   for (const e of enemies) {
     const base = Math.atan2(e.y - sim.player.y, e.x - sim.player.x);
     candidates.push(
@@ -59,15 +60,15 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
     );
   }
 
-  // Aim at Pop-Gems if enemies are nearby
+  // Aim at Pop-Gems
   for (const g of sim.gems) {
     if (!g.alive) continue;
     const base = Math.atan2(g.y - sim.player.y, g.x - sim.player.x);
-    candidates.push({ angle: base, power: 0.86 });
+    candidates.push({ angle: base, power: 0.88 });
   }
 
-  // Sample a couple bank angles
-  for (const ang of [-2.45, -2.05, -1.57, -1.09, -0.69]) {
+  // Focused bank-shot angle sweep
+  for (const ang of [-2.55, -2.1, -1.57, -1.04, -0.59]) {
     candidates.push({ angle: ang, power: 0.95 });
   }
 
@@ -80,7 +81,9 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
     if (preview.hitTarget) {
       const target = enemies.find((e) => e.id === preview.hitTarget!.id);
       score += 40;
-      if (target && target.kind !== 'boss' && target.hp <= 2) score += 26;
+      if (preview.hitTarget.isLethal) score += 45;
+      else if (target && target.kind !== 'boss' && target.hp <= 2) score += 22;
+      if (preview.hitTarget.isBankShot) score += 16;
       if (target && target.kind === 'sniper') score += 16;
       if (target && target.kind === 'charger') score += 12;
       if (target && target.kind === 'splitter') score += 10;
@@ -91,9 +94,18 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
     }
 
     if (preview.knockback) {
-      if (preview.knockback.outcome === 'void') score += 62;
-      else if (preview.knockback.outcome === 'domino') score += 36;
-      else if (preview.knockback.outcome === 'slam') score += 22;
+      if (preview.knockback.outcome === 'void') score += 68;
+      else if (preview.knockback.outcome === 'gem') score += 34;
+      else if (preview.knockback.outcome === 'domino') score += 38;
+      else if (preview.knockback.outcome === 'slam') score += 24;
+    }
+
+    if (preview.gemHits.length > 0) {
+      score += preview.gemHits.length * 24;
+    }
+
+    if (preview.pedestalHit && sim.tempShields < 2) {
+      score += 18;
     }
 
     // Bonus for hitting enemies near rest halo
@@ -104,8 +116,12 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
       }
     }
 
-    // Reward clean direct power shots
-    score += cand.power * 10;
+    // Avoid resting in enemy attack lanes when another shot is safer
+    if (preview.restInDanger) {
+      score -= 28;
+    }
+
+    score += cand.power * 8;
 
     if (score > bestScore) {
       bestScore = score;
@@ -116,13 +132,24 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
   return best;
 }
 
-function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: string[]): BotRunStats {
+function runSingleBot(
+  seed: string,
+  mode: 'random' | 'smart',
+  forcedMods?: string[],
+  skipStarterMod = false
+): BotRunStats {
   const botRng = createRNG(`${seed}:BOT:${mode}`);
   let offeredUpgrades: UpgradeOffer[] = [];
   let offeredRoutes: RouteOption[] = [];
   let won = false;
+  const modTriggerCounts: Record<string, number> = {};
 
   const sim = new VectorSim({
+    onEvent: (ev) => {
+      if (ev.type === 'mod_trigger') {
+        modTriggerCounts[ev.modId] = (modTriggerCounts[ev.modId] || 0) + 1;
+      }
+    },
     onOfferUpgrades: (choices) => {
       offeredUpgrades = choices;
     },
@@ -135,13 +162,13 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
   });
 
   try {
-    sim.startNewRun(seed, false);
+    sim.startNewRun(seed, false, skipStarterMod);
     if (forcedMods && forcedMods.length > 0) {
       for (const id of forcedMods) sim.forceAddUpgrade(id);
     }
 
     const dt = 1 / 60;
-    const maxTicks = 60 * 60 * 8; // 8 simulated minutes cap
+    const maxTicks = 60 * 60 * 8;
     const maxTurns = 110;
     let ticks = 0;
 
@@ -151,7 +178,6 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
           const shot = chooseSmartShot(sim);
           sim.launchShot(shot.dx, shot.dy, shot.power);
         } else {
-          // Random bot: fires varied directions & powers
           const angle = botRng.float(-Math.PI, Math.PI);
           const power = botRng.float(0.35, 1.0);
           sim.launchShot(Math.cos(angle), Math.sin(angle), power);
@@ -173,7 +199,7 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
             const heal = offeredRoutes.find((r) => r.id === 'twin_pockets' || r.id === 'chime_gallery');
             routeId = (heal ?? offeredRoutes[0]).id;
           } else {
-            const guard = offeredRoutes.find((r) => r.id === 'pinball' || r.id === 'orbital' || r.id === 'twin_pockets');
+            const guard = offeredRoutes.find((r) => r.id === 'pinball' || r.id === 'orbital' || r.id === 'alley');
             routeId = (guard ?? offeredRoutes[0]).id;
           }
         } else if (offeredRoutes.length > 0) {
@@ -191,6 +217,7 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
           stage: sim.stage,
           turns: sim.turns,
           modTriggers: sim.stats.modTriggers,
+          modTriggerCounts,
           bestChain: sim.stats.bestChain,
           winningMods: [],
           crashed: true,
@@ -210,6 +237,7 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
       stage: won ? TOTAL_STAGES : sim.stage,
       turns: sim.turns,
       modTriggers: sim.stats.modTriggers,
+      modTriggerCounts,
       bestChain: sim.stats.bestChain,
       winningMods: won ? [...sim.upgrades] : [],
       crashed: false,
@@ -222,6 +250,7 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
       stage: sim.stage,
       turns: sim.turns,
       modTriggers: sim.stats.modTriggers,
+      modTriggerCounts,
       bestChain: sim.stats.bestChain,
       winningMods: [],
       crashed: true,
@@ -230,6 +259,143 @@ function runSingleBot(seed: string, mode: 'random' | 'smart', forcedMods?: strin
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+function runInvariantChecks(): string[] {
+  const failures: string[] = [];
+  const phaseOf = (s: VectorSim): VectorPhase => s.phase;
+
+  // 1. SPIKE_WALLS stun cancels the enemy's attack on the SAME turn
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_SPIKE', false, true);
+    sim.forceAddUpgrade('SPIKE_WALLS');
+    const e = sim.livingEnemies()[0];
+    if (e) {
+      e.hp = 5;
+      e.maxHp = 5;
+      e.x = ARENA.x + e.r + 4;
+      e.y = ARENA.y + 120;
+      e.vx = -220;
+      e.vy = 0;
+      e.intent = { type: 'step', targetX: sim.player.x, targetY: sim.player.y, dirX: 0, dirY: 1 };
+      const preX = e.x;
+      const preY = e.y;
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'enemy_turn' && phaseOf(sim) !== 'aim'; i++) {
+        sim.step(1 / 60);
+      }
+      if (e.intent?.type !== 'stunned') {
+        failures.push(`INVARIANT SPIKE_WALLS: expected intent='stunned' on same turn, got ${e.intent?.type}`);
+      }
+      const afterX = e.x;
+      const afterY = e.y;
+      for (let i = 0; i < 120 && phaseOf(sim) === 'enemy_turn'; i++) {
+        sim.step(1 / 60);
+      }
+      if (Math.hypot(e.x - afterX, e.y - afterY) > 1 && Math.hypot(e.x - preX, e.y - preY) > 40) {
+        failures.push('INVARIANT SPIKE_WALLS: stunned enemy still moved during enemy turn');
+      }
+    }
+  }
+
+  // 2. GRAVITY_SINK well persists into the NEXT turn (ttl: 2 -> 1 at end of turn)
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_SINK', false, true);
+    sim.forceAddUpgrade('GRAVITY_SINK');
+    const e = sim.livingEnemies()[0];
+    if (e) {
+      sim.player.x = e.x;
+      sim.player.y = e.y + e.r + 40;
+      sim.launchShot(0, -1, 0.95);
+      for (let i = 0; i < 360 && phaseOf(sim) !== 'aim' && phaseOf(sim) !== 'offer_upgrade'; i++) {
+        sim.step(1 / 60);
+      }
+      if (phaseOf(sim) === 'aim' && sim.gravityWells.length === 0) {
+        failures.push('INVARIANT GRAVITY_SINK: well was deleted before the next turn began');
+      }
+    }
+  }
+
+  // 3. Stale displacement fixed: knocking a Stepper backward keeps it moving from new position
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_DISP', false, true);
+    const e = sim.livingEnemies()[0];
+    if (e) {
+      e.x = ARENA.cx;
+      e.y = 260;
+      e.vx = 0;
+      e.vy = 0;
+      sim.computeIntents();
+      const oldTargetY = e.intent?.targetY ?? 260;
+      // Displace far backward toward top edge
+      e.y = 90;
+      e.vx = 0;
+      e.vy = 0;
+      sim.player.vx = 0;
+      sim.player.vy = 0;
+      sim.player.x = ARENA.cx;
+      sim.player.y = ARENA.bottom - 60;
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 8 && phaseOf(sim) === 'rest_settle'; i++) {
+        sim.step(1 / 60);
+      }
+      if (phaseOf(sim) === 'enemy_turn' && (e.intent?.targetY ?? 0) > oldTargetY - 40) {
+        failures.push(`INVARIANT DISPLACEMENT: enemy snapped to stale targetY=${oldTargetY} from y=90 (got ${e.intent?.targetY})`);
+      }
+    }
+  }
+
+  // 4. Encore all-24-mods route offer transitions cleanly to offer_route
+  {
+    let routeOffered = false;
+    const sim = new VectorSim({
+      onOfferRoutes: () => {
+        routeOffered = true;
+      },
+    });
+    sim.startNewRun('INV_ENCORE', false, true);
+    for (const id of VECTOR_UPGRADE_IDS) sim.forceAddUpgrade(id);
+    sim.stage = TOTAL_STAGES;
+    sim.won = true;
+    sim.phase = 'ended';
+    sim.continueEncore();
+    if (phaseOf(sim) !== 'offer_route' || !routeOffered) {
+      failures.push(`INVARIANT ENCORE: expected offer_route callback with all 24 mods owned (phase=${phaseOf(sim)}, offered=${routeOffered})`);
+    }
+  }
+
+  // 5. Preview rest-position parity (< 10px error on unobstructed open shot)
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_PREV', false, true);
+    sim.obstacles = [];
+    sim.chimes = [];
+    sim.boostLanes = [];
+    sim.gems = [];
+    sim.pedestals = [];
+    sim.enemies = sim.enemies.slice(0, 1);
+    sim.enemies[0].x = ARENA.right - 30;
+    sim.enemies[0].y = ARENA.bottom - 30;
+    sim.player.x = ARENA.cx;
+    sim.player.y = ARENA.bottom - 70;
+    const dx = -38;
+    const dy = -82;
+    const prev = sim.previewShot(dx, dy);
+    const power = Math.min(1, Math.max(0.12, Math.hypot(dx, dy) / MAX_DRAG_PX));
+    sim.launchShot(dx, dy, power);
+    for (let i = 0; i < 400 && phaseOf(sim) === 'shot'; i++) {
+      sim.step(1 / 60);
+    }
+    const err = Math.hypot(sim.player.x - prev.endX, sim.player.y - prev.endY);
+    if (err >= 10) {
+      failures.push(`INVARIANT PREVIEW: rest position error ${err.toFixed(1)}px >= 10px`);
+    }
+  }
+
+  return failures;
 }
 
 export function runVectorSims(seedCount: number): SimReport {
@@ -302,22 +468,45 @@ export function runVectorSims(seedCount: number): SimReport {
 }
 
 export function verifyVectorUpgrades(): UpgradeCheckResult {
-  const failures: string[] = [];
+  const failures: string[] = [...runInvariantChecks()];
   let passed = 0;
 
   for (let i = 0; i < VECTOR_UPGRADE_IDS.length; i++) {
     const id = VECTOR_UPGRADE_IDS[i];
-    const seed = `VMOD${String(i + 1).padStart(2, '0')}`;
-    const res = runSingleBot(seed, 'smart', [id]);
+    let triggered = false;
+    let hardErr: string | null = null;
 
-    if (res.crashed) {
-      failures.push(`${id}: crash (${res.error ?? 'unknown'})`);
-    } else if (res.softlocked) {
-      failures.push(`${id}: softlock`);
-    } else if (res.maxShotSeconds > 5.05) {
-      failures.push(`${id}: maxShotSeconds=${res.maxShotSeconds.toFixed(2)}s > 5.05s`);
-    } else if (!Number.isFinite(res.turns) || res.turns <= 0) {
-      failures.push(`${id}: invalid turn count`);
+    // Try up to 4 seeds so situational mods (e.g. SPIKE_WALLS, CUSHION_GUARD) get real chances to fire
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const seed = `VMOD${String(i + 1).padStart(2, '0')}A${attempt}`;
+      const res = runSingleBot(seed, 'smart', [id], true);
+
+      if (res.crashed) {
+        hardErr = `${id}: crash (${res.error ?? 'unknown'})`;
+        break;
+      }
+      if (res.softlocked) {
+        hardErr = `${id}: softlock`;
+        break;
+      }
+      if (res.maxShotSeconds > 5.05) {
+        hardErr = `${id}: maxShotSeconds=${res.maxShotSeconds.toFixed(2)}s > 5.05s`;
+        break;
+      }
+      if (!Number.isFinite(res.turns) || res.turns <= 0) {
+        hardErr = `${id}: invalid turn count`;
+        break;
+      }
+      if ((res.modTriggerCounts[id] ?? 0) > 0) {
+        triggered = true;
+        break;
+      }
+    }
+
+    if (hardErr) {
+      failures.push(hardErr);
+    } else if (!triggered) {
+      failures.push(`${id}: 0 mod triggers across 4 seeds`);
     } else {
       passed++;
     }

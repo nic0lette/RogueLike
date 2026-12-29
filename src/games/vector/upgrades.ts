@@ -1,6 +1,18 @@
 import type { PRNG } from '../../core/prng';
 import type { RouteOption, UpgradeDef, UpgradeOffer } from '../../core/types';
 
+// Curated Turn-1 starter pool so Stage 1 immediately showcases VECTOR's physics-mod identity.
+export const STARTER_VECTOR_MODS: string[] = [
+  'SPLITTER_ORBS',
+  'BANK_PULSE',
+  'ECHO_PUCK',
+  'PINBALL_COIL',
+  'EMBER_TRAIL',
+  'WARP_WALLS',
+  'SNAP_TETHER',
+  'DOMINO_FUSE',
+];
+
 // 24 consolidated horizontal rule-altering mods for VECTOR (zero pure stat sticks):
 // - 6 SLING imports
 // - 3 Fusions
@@ -11,6 +23,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'MOON_ORBIT',
     name: 'Moon Orbit',
     tagline: 'A spinning satellite orbits your puck and knocks foes aside.',
+    description:
+      'A golden ceramic satellite orbits your striker during shots, reel-backs, and rest settles, knocking nearby enemies aside for 1 dmg. Links foes and triggers Snap Tether.',
     icon: 'orbit',
     accent: 'sage',
     tag: 'ORBIT',
@@ -20,17 +34,21 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
   {
     id: 'WALL_BEAM',
     name: 'Wall Beam',
-    tagline: 'Wall bounces fire a fast ceramic beam across the board.',
+    tagline: 'Wall bounces and Warp Walls fire a beam across the board.',
+    description:
+      'Every outer wall bounce and Warp Walls portal wrap slices a ceramic beam across the arena for 1 dmg. Echo Puck and Ghost Twin bounces also fire bonus beams.',
     icon: 'beam',
     accent: 'ochre',
     tag: 'BOUNCE',
     kind: 'mod',
-    synergies: ['WARP_WALLS', 'BANK_PULSE', 'BUMPER_WAKE', 'RICOCHET_ECHO'],
+    synergies: ['WARP_WALLS', 'BANK_PULSE', 'ECHO_PUCK', 'RICOCHET_ECHO'],
   },
   {
     id: 'WARP_WALLS',
     name: 'Warp Walls',
     tagline: 'Side walls wrap your striker to the opposite edge.',
+    description:
+      'Side rails act as horizontal portals (up to 4 wraps per shot) for your striker, Echo Puck, and Ghost Twin. Pairs directly with Wall Beam to fire full-width Portal Beams.',
     icon: 'warp',
     accent: 'plum',
     tag: 'ARENA',
@@ -41,6 +59,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'PINBALL_COIL',
     name: 'Pinball Coil',
     tagline: 'Bumper bounces boost speed and spark a radial pop.',
+    description:
+      'Bouncing off elastic bumpers boosts speed and fires a radial shockwave (1 dmg to nearby foes). Echo Puck and Ghost Twin also trigger smaller bumper coil pops.',
     icon: 'pinball',
     accent: 'gold',
     tag: 'BOUNCE',
@@ -51,6 +71,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'SNAP_TETHER',
     name: 'Snap Tether',
     tagline: 'Impacts zap the nearest nearby foe with an arc line.',
+    description:
+      'Hits from your striker, secondary orbs, Moon Orbit, and Domino Fuse zap the nearest other enemy within 175px for 1 dmg, tug it inward, and mark it linked.',
     icon: 'tether',
     accent: 'cobalt',
     tag: 'IMPACT',
@@ -61,6 +83,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'ECHO_PUCK',
     name: 'Echo Puck',
     tagline: 'A ghost copy repeats your exact shot moments behind.',
+    description:
+      'Launches a trailing copy along your launch vector that power-hits on fast or banked impacts, wraps through Warp Walls, drops Ember mines, and triggers bumper/tether mods.',
     icon: 'echo',
     accent: 'sage',
     tag: 'LAUNCH',
@@ -73,6 +97,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'EMBER_TRAIL',
     name: 'Ember Trail',
     tagline: 'Your path drops persistent mines that pop enemies on contact.',
+    description:
+      'Drops ceramic mines along your striker path, Boomerang reel-back, and Echo/Ghost trails. Mines persist across turns and detonate for 1 dmg against sliding, stepping, or charging foes.',
     icon: 'mine',
     accent: 'terra',
     tag: 'TRAIL',
@@ -83,6 +109,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'DRAFTING_WAKE',
     name: 'Drafting Wake',
     tagline: 'Fast passes continuously pull nearby foes into your slipstream.',
+    description:
+      'Gliding swiftly past enemies pulls them toward your slipstream—even during Boomerang reel-backs—setting up domino crashes, Ember detonations, and pocket funnels.',
     icon: 'wake',
     accent: 'sage',
     tag: 'TRAIL',
@@ -93,11 +121,13 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'REPULSOR_HALO',
     name: 'Repulsor Halo',
     tagline: 'Stopping blasts nearby foes outward and pops adjacent ones.',
+    description:
+      'When your shot settles, blasts enemies within 130px outward and deals 1 dmg at close range. If you also own Magnetic Rest, triggers a 2-beat Pull → Blast Slam-Nova!',
     icon: 'wave',
     accent: 'ochre',
     tag: 'REST',
     kind: 'mod',
-    synergies: ['SPIKE_WALLS', 'DOMINO_FUSE', 'EMBER_TRAIL', 'BUMPER_WAKE'],
+    synergies: ['SPIKE_WALLS', 'DOMINO_FUSE', 'EMBER_TRAIL', 'MAGNETIC_REST'],
   },
 
   // --- 15 VECTOR Stars ---
@@ -105,6 +135,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'BUMPER_WAKE',
     name: 'Bumper Wake',
     tagline: 'First wall bounce leaves a temporary elastic bumper for 2 turns.',
+    description:
+      'Spawns a temporary ochre bumper near your first valid wall bounce that lasts for 2 full future turns. Expands Pinball Coil, Bank Pulse, and Cushion Guard setups.',
     icon: 'bounce',
     accent: 'terra',
     tag: 'BOUNCE',
@@ -115,16 +147,20 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'MAGNETIC_REST',
     name: 'Magnetic Rest',
     tagline: 'Stopping pulls nearby foes inward to spark domino crashes.',
+    description:
+      'Pulls foes within 165px inward when you stop—keeping a safe buffer outside enemy contact range. Owning Repulsor Halo upgrades this into a 2-beat Pull → Blast Slam-Nova!',
     icon: 'magnet',
     accent: 'ochre',
     tag: 'REST',
     kind: 'mod',
-    synergies: ['DOMINO_FUSE', 'EMBER_TRAIL', 'GRAVITY_SINK', 'BOOMERANG_REST'],
+    synergies: ['DOMINO_FUSE', 'EMBER_TRAIL', 'GRAVITY_SINK', 'REPULSOR_HALO'],
   },
   {
     id: 'GHOST_TWIN',
     name: 'Ghost Twin',
     tagline: 'Also launches a mirrored twin striker at opposite horizontal angle.',
+    description:
+      'Fires a cobalt mirror twin alongside your shot (fanning cleanly on vertical launches). Inherits Warp Walls, Wall Beam, Ember Trail, Pinball Coil, and Split triggers.',
     icon: 'mirror',
     accent: 'cobalt',
     tag: 'LAUNCH',
@@ -135,6 +171,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'DOMINO_FUSE',
     name: 'Domino Fuse',
     tagline: 'Enemy-to-enemy crashes explode for bonus shockwave damage.',
+    description:
+      'Enemy collisions deal 2 dmg each and detonate an 84px shockwave for 1 dmg to neighbors. Fires Snap Tether on impact for huge chain reactions.',
     icon: 'domino',
     accent: 'terra',
     tag: 'CHAIN',
@@ -145,6 +183,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'SPLITTER_ORBS',
     name: 'Splitter Orbs',
     tagline: 'First bounce or enemy hit spawns 2 perpendicular mini-orbs.',
+    description:
+      'Splits off 2 angled mini-orbs on your striker’s first wall, obstacle, or enemy hit (biased away from rails). Triggers Snap Tether on impact.',
     icon: 'split',
     accent: 'cobalt',
     tag: 'SPLIT',
@@ -154,7 +194,9 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
   {
     id: 'PHASE_BANK',
     name: 'Phase Bank',
-    tagline: 'After 1 wall bounce, slice through enemies without slowing.',
+    tagline: 'After 1 wall or bumper bounce, slice through enemies at full speed.',
+    description:
+      'Once you bank off any wall, bumper, or pillar, your striker slices straight through enemies without losing momentum and gains a +10% speed surge on each slice.',
     icon: 'dash',
     accent: 'terra',
     tag: 'BOUNCE',
@@ -164,7 +206,9 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
   {
     id: 'GRAVITY_SINK',
     name: 'Gravity Sink',
-    tagline: 'Defeated enemies leave a 1-turn well pulling neighbors inward.',
+    tagline: 'Defeated enemies leave a gravity well pulling neighbors inward through next turn.',
+    description:
+      'Every KO creates a plum gravity well that pulls nearby foes inward immediately and persists through the entire following turn, feeding Domino Fuse and Void Pockets.',
     icon: 'vortex',
     accent: 'plum',
     tag: 'KO',
@@ -175,6 +219,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'BANK_PULSE',
     name: 'Bank Pulse',
     tagline: 'Bounces charge a radial shockwave discharged on next hit.',
+    description:
+      'Walls, bumpers, and pillars charge up to 3 pulse rings. Your next enemy impact unleashes a scaled shockwave (2 dmg at 3 charges) that knocks surrounding foes outward.',
     icon: 'pulse',
     accent: 'terra',
     tag: 'BOUNCE',
@@ -184,7 +230,9 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
   {
     id: 'CUSHION_GUARD',
     name: 'Cushion Guard',
-    tagline: 'Ending a shot after 2+ wall bounces grants 1 temp Guard.',
+    tagline: 'Ending a shot after 2+ wall or bumper bounces grants +1 Guard.',
+    description:
+      'Rewards pinball control: finishing a turn with 2 or more wall, bumper, or pillar bounces grants +1 temporary Guard ring (up to 1 Guard, max 2 times per stage).',
     icon: 'shield',
     accent: 'cobalt',
     tag: 'GUARD',
@@ -195,6 +243,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'LINK_ARC',
     name: 'Link Arc',
     tagline: 'Enemies hit in one turn link; knocking one tugs the rest.',
+    description:
+      'Any damage source (striker, orbs, beams, tethers, embers, gems) links surviving foes for the turn. Knocking one linked enemy tugs every other linked enemy toward it.',
     icon: 'chain',
     accent: 'cobalt',
     tag: 'CHAIN',
@@ -205,6 +255,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'SPIKE_WALLS',
     name: 'Spike Walls',
     tagline: 'Enemies slammed into outer walls take 2 dmg and are stunned.',
+    description:
+      'Lowers the wall-slam speed threshold and upgrades rail slams to 2 dmg. Non-bosses are stunned immediately—canceling their action this very turn—and bosses lose 1 shield.',
     icon: 'spike',
     accent: 'terra',
     tag: 'WALL',
@@ -215,6 +267,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'SECOND_WIND',
     name: 'Second Wind',
     tagline: 'Defeating a foe mid-shot refreshes your speed once per turn.',
+    description:
+      'Triggers after collision bounce so your striker surges forward at high speed instead of stalling—even relaunching toward the nearest foe if a pocket KO ends your roll.',
     icon: 'spark',
     accent: 'sage',
     tag: 'KO',
@@ -224,7 +278,9 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
   {
     id: 'RICOCHET_ECHO',
     name: 'Ricochet Echo',
-    tagline: 'Every 3rd bounce fires a homing chime orb at the nearest foe.',
+    tagline: 'Every 3rd bounce fires a homing chime orb that curves into foes.',
+    description:
+      'Every 3rd striker bounce (and 4th Echo/Ghost bounce) launches a golden chime orb that smoothly steers toward the nearest enemy for reliable follow-up hits.',
     icon: 'ricochet',
     accent: 'cobalt',
     tag: 'BOUNCE',
@@ -235,6 +291,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'PINATA_SPLIT',
     name: 'Piñata Split',
     tagline: 'Defeated foes burst into 2 ricocheting pinball beads.',
+    description:
+      'Every KO scatters 2 lively ochre beads across the arena. Post-shot beads continue bouncing during rest settles until they stop or clear the room.',
     icon: 'pinata',
     accent: 'gold',
     tag: 'KO',
@@ -245,6 +303,8 @@ export const VECTOR_UPGRADES: UpgradeDef[] = [
     id: 'BOOMERANG_REST',
     name: 'Boomerang Rest',
     tagline: 'After stopping, reel back an arc that sweeps nearby foes.',
+    description:
+      'Pulls your striker partway back toward its launch spot along a curved arc, knocking aside nearby foes while firing Drafting Wake, Ember Trail, and Moon Orbit.',
     icon: 'boomerang',
     accent: 'plum',
     tag: 'REST',
@@ -275,7 +335,7 @@ export const VECTOR_ROUTES: RouteOption[] = [
     tag: 'ARENA',
     accent: 'plum',
     icon: 'pocket',
-    rewardLabel: '+1 Shield',
+    rewardLabel: '+1 HP',
     description: 'Wide corner voids plus mid-wall pockets for swift knock-outs.',
   },
   {
@@ -284,7 +344,7 @@ export const VECTOR_ROUTES: RouteOption[] = [
     tag: 'ARENA',
     accent: 'cobalt',
     icon: 'pillar',
-    rewardLabel: '+1 Chime',
+    rewardLabel: '+Gem & Chime',
     description: 'Twin stone pillars framing fast central corridors and a boost strip.',
   },
   {
@@ -302,7 +362,7 @@ export const VECTOR_ROUTES: RouteOption[] = [
     tag: 'ARENA',
     accent: 'gold',
     icon: 'chime',
-    rewardLabel: '+1 Shield',
+    rewardLabel: '+1 HP',
     description: 'A musical scatter of speed-refreshing chimes with a launch lane.',
   },
 ];
@@ -315,24 +375,27 @@ export function getVectorUpgrade(id: string): UpgradeDef | undefined {
   return VECTOR_UPGRADE_MAP[id];
 }
 
-export function getVectorSynergyNote(candidate: UpgradeDef, ownedIds: readonly string[]): string | undefined {
-  if (!ownedIds.length) return undefined;
+function getSynergyMatches(candidate: UpgradeDef, ownedIds: readonly string[]): string[] {
+  if (!ownedIds.length) return [];
   const ownedSet = new Set(ownedIds);
   const matches: string[] = [];
 
   for (const synId of candidate.synergies ?? []) {
-    if (ownedSet.has(synId) && VECTOR_UPGRADE_MAP[synId]) {
+    if (ownedSet.has(synId) && VECTOR_UPGRADE_MAP[synId] && !matches.includes(VECTOR_UPGRADE_MAP[synId].name)) {
       matches.push(VECTOR_UPGRADE_MAP[synId].name);
     }
   }
-  if (matches.length === 0) {
-    for (const id of ownedIds) {
-      const owned = VECTOR_UPGRADE_MAP[id];
-      if (owned?.synergies?.includes(candidate.id) && !matches.includes(owned.name)) {
-        matches.push(owned.name);
-      }
+  for (const id of ownedIds) {
+    const owned = VECTOR_UPGRADE_MAP[id];
+    if (owned?.synergies?.includes(candidate.id) && !matches.includes(owned.name)) {
+      matches.push(owned.name);
     }
   }
+  return matches;
+}
+
+export function getVectorSynergyNote(candidate: UpgradeDef, ownedIds: readonly string[]): string | undefined {
+  const matches = getSynergyMatches(candidate, ownedIds);
   if (matches.length === 0) return undefined;
   if (matches.length === 1) return `Pairs with ${matches[0]}`;
   return `Pairs with ${matches[0]} + ${matches[1]}`;
@@ -340,22 +403,29 @@ export function getVectorSynergyNote(candidate: UpgradeDef, ownedIds: readonly s
 
 export function rollVectorDraft(ownedIds: readonly string[], rng: PRNG): UpgradeOffer[] {
   const ownedSet = new Set(ownedIds);
-  const pool = VECTOR_UPGRADES.filter((u) => !ownedSet.has(u.id));
-  if (pool.length === 0) return [];
+  const remaining = VECTOR_UPGRADES.filter((u) => !ownedSet.has(u.id));
+  if (remaining.length === 0) return [];
 
-  const shuffled = rng.shuffle(pool);
   const picked: UpgradeDef[] = [];
+  const pool = [...remaining];
 
-  if (ownedIds.length > 0 && shuffled.length > 3) {
-    const synMatch = shuffled.find((u) => Boolean(getVectorSynergyNote(u, ownedIds)));
-    if (synMatch) picked.push(synMatch);
-  }
-
-  for (const candidate of shuffled) {
-    if (picked.length >= 3) break;
-    if (!picked.some((p) => p.id === candidate.id)) {
-      picked.push(candidate);
+  while (picked.length < 3 && pool.length > 0) {
+    const weights = pool.map((u) => {
+      const matches = getSynergyMatches(u, ownedIds).length;
+      return 1 + matches * 2.5;
+    });
+    const total = weights.reduce((acc, w) => acc + w, 0);
+    let r = rng.float(0, total);
+    let idx = pool.length - 1;
+    for (let i = 0; i < pool.length; i++) {
+      r -= weights[i];
+      if (r <= 0) {
+        idx = i;
+        break;
+      }
     }
+    const [chosen] = pool.splice(idx, 1);
+    picked.push(chosen);
   }
 
   return picked.map((u) => ({

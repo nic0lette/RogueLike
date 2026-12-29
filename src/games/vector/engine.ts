@@ -2,6 +2,7 @@ import { clamp, dist, lerp } from '../../core/juice';
 import { createRNG, normalizeSeedCode, type PRNG } from '../../core/prng';
 import type { RouteOption, UpgradeDef, UpgradeOffer } from '../../core/types';
 import {
+  STARTER_VECTOR_MODS,
   VECTOR_ROUTE_MAP,
   VECTOR_UPGRADE_MAP,
   getVectorUpgrade,
@@ -33,13 +34,25 @@ export const MAX_DRAG_PX = 115;
 export const MIN_LAUNCH_SPEED = 220;
 export const MAX_LAUNCH_SPEED = 720;
 export const MAX_SPEED = 790;
-export const SOFT_DAMP_START = 3.5;
+export const PLAYER_DRAG_BASE = 0.28;
+export const ENEMY_DRAG_BASE = 0.24;
+export const WALL_RESTITUTION = 0.97;
+export const POWER_HIT_SPEED = 410;
+export const BANK_POWER_MIN_SPEED = 165;
+export const SOFT_DAMP_START = 3.2;
 export const MAX_SHOT_SECONDS = 5.0;
 export const SETTLE_SPEED = 18;
 export const SUBSTEPS = 4;
-const MAX_SECONDARY_ORBS = 18;
-const MAX_EMBERS = 16;
+export const WALL_SLAM_SPEED = 125;
+export const SPIKE_WALL_SLAM_SPEED = 100;
+export const BOSS_SPIKE_SLAM_SPEED = 90;
+export const OVERTIME_ESCALATE_TURN = 9;
+export const OVERTIME_DAMAGE_TURN = 12;
+
+const MAX_SECONDARY_ORBS = 22;
+const MAX_EMBERS = 20;
 const MAX_PORTAL_WARPS = 4;
+const MAX_ORB_PORTAL_WARPS = 2;
 
 export type VectorPhase =
   | 'aim'
@@ -137,6 +150,7 @@ export interface EnemyIntent {
   dirY: number;
   dashLen?: number;
   summon?: boolean;
+  summonPos?: { x: number; y: number };
   rays?: { dirX: number; dirY: number; endX: number; endY: number }[];
 }
 
@@ -161,6 +175,7 @@ export interface VectorEnemy {
   shieldAngle: number;
   shieldOrbitR: number;
   shieldR: number;
+  shieldBrokenTurns: [number, number];
   wallSlamCd: number;
   intent: EnemyIntent | null;
 }
@@ -175,8 +190,10 @@ export interface VectorOrb {
   r: number;
   life: number;
   bounces: number;
+  portalWarps: number;
   distSinceEmber: number;
   wallBeams: number;
+  splitDone: boolean;
 }
 
 export interface PlayerPuck {
@@ -219,11 +236,34 @@ export interface PreviewPoint {
 
 export interface ShotPreview {
   points: PreviewPoint[];
-  bouncePoints: { x: number; y: number; kind: 'wall' | 'bumper' | 'pillar' | 'warp' }[];
+  bouncePoints: { x: number; y: number; kind: 'wall' | 'bumper' | 'pillar' | 'warp' | 'shield' }[];
   mirrorPoints: PreviewPoint[] | null;
-  hitTarget: { id: number; x: number; y: number; r: number; kind: EnemyKind; phaseThrough: boolean } | null;
-  knockback: { x: number; y: number; dx: number; dy: number; len: number; outcome: 'void' | 'domino' | 'slam' | 'open' } | null;
+  hitTarget: {
+    id: number;
+    x: number;
+    y: number;
+    r: number;
+    kind: EnemyKind;
+    phaseThrough: boolean;
+    predictedDmg: number;
+    isLethal: boolean;
+    isBankShot: boolean;
+    impactSpeed: number;
+  } | null;
+  knockback: {
+    x: number;
+    y: number;
+    dx: number;
+    dy: number;
+    len: number;
+    path: { x: number; y: number }[];
+    outcome: 'void' | 'domino' | 'gem' | 'slam' | 'open';
+  } | null;
+  gemHits: { x: number; y: number; r: number }[];
+  pedestalHit: boolean;
+  boomArc: { x: number; y: number }[] | null;
   restRings: { kind: 'magnet' | 'repulse'; x: number; y: number; r: number }[];
+  restInDanger: boolean;
   ghostBumper: { x: number; y: number; r: number } | null;
   bankPulseMarks: { x: number; y: number; charge: number }[];
   endX: number;
@@ -235,7 +275,18 @@ export type VectorEvent =
   | { type: 'launch'; x: number; y: number; angle: number; power: number }
   | { type: 'wall_bounce'; x: number; y: number; speed: number; warp: boolean }
   | { type: 'bumper_hit'; x: number; y: number; pinball: boolean; shield?: boolean }
-  | { type: 'enemy_hit'; x: number; y: number; enemyId: number; kind: EnemyKind; dmg: number; powerHit: boolean; combo: number; angle: number }
+  | {
+      type: 'enemy_hit';
+      x: number;
+      y: number;
+      enemyId: number;
+      kind: EnemyKind;
+      dmg: number;
+      powerHit: boolean;
+      bankShot?: boolean;
+      combo: number;
+      angle: number;
+    }
   | { type: 'enemy_ko'; x: number; y: number; enemyId: number; kind: EnemyKind; source: string; combo: number; isVoid: boolean }
   | { type: 'domino_hit'; x: number; y: number; fused: boolean }
   | { type: 'gem_pop'; x: number; y: number; combo: number }
@@ -243,6 +294,8 @@ export type VectorEvent =
   | { type: 'pedestal_hit'; x: number; y: number }
   | { type: 'boost_pad'; x: number; y: number }
   | { type: 'ember_pop'; x: number; y: number }
+  | { type: 'shield_crack'; x: number; y: number }
+  | { type: 'friendly_fire'; x: number; y: number }
   | { type: 'shockwave'; x: number; y: number; r: number; color: string; label?: string }
   | { type: 'beam'; x1: number; y1: number; x2: number; y2: number; color: string; width: number; isEnemy?: boolean }
   | { type: 'tether'; x1: number; y1: number; x2: number; y2: number; color: string }
@@ -279,6 +332,7 @@ interface EnemyTurnAction {
   targetX: number;
   targetY: number;
   intent: EnemyIntent;
+  crashEnemyId: number | null;
   fired: boolean;
   hitChecked: boolean;
 }
@@ -287,6 +341,10 @@ function normalize(dx: number, dy: number): { x: number; y: number; d: number } 
   const d = Math.hypot(dx, dy);
   if (d < 1e-6) return { x: 0, y: -1, d: 0 };
   return { x: dx / d, y: dy / d, d };
+}
+
+function enemyMass(kind: EnemyKind): number {
+  return kind === 'boss' ? 0.3 : kind === 'block' ? 0.62 : 1.0;
 }
 
 function rayCircleIntersect(
@@ -313,6 +371,15 @@ function rayCircleIntersect(
   return null;
 }
 
+function pointToSegmentDist(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-4) return dist(px, py, x1, y1);
+  const t = clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1);
+  return dist(px, py, x1 + dx * t, y1 + dy * t);
+}
+
 function pointInBoostLane(px: number, py: number, lane: BoostLane, pad = 4): boolean {
   const dx = px - lane.x;
   const dy = py - lane.y;
@@ -322,7 +389,7 @@ function pointInBoostLane(px: number, py: number, lane: BoostLane, pad = 4): boo
 }
 
 function buildPockets(archetypeId: string): Pocket[] {
-  const cr = archetypeId === 'twin_pockets' ? 28 : 24;
+  const cr = archetypeId === 'twin_pockets' ? 30 : 26;
   const s = Math.SQRT1_2;
   const pockets: Pocket[] = [
     { id: 'TL', x: ARENA.x, y: ARENA.y, r: cr, nx: s, ny: s, isCorner: true },
@@ -332,8 +399,8 @@ function buildPockets(archetypeId: string): Pocket[] {
   ];
   if (archetypeId === 'twin_pockets') {
     pockets.push(
-      { id: 'ML', x: ARENA.x, y: ARENA.cy, r: 18, nx: 1, ny: 0, isCorner: false },
-      { id: 'MR', x: ARENA.right, y: ARENA.cy, r: 18, nx: -1, ny: 0, isCorner: false }
+      { id: 'ML', x: ARENA.x, y: ARENA.cy, r: 20, nx: 1, ny: 0, isCorner: false },
+      { id: 'MR', x: ARENA.right, y: ARENA.cy, r: 20, nx: -1, ny: 0, isCorner: false }
     );
   }
   return pockets;
@@ -347,7 +414,9 @@ export class VectorSim {
   isEncore = false;
   cozy = false;
   roomArchetype = 'classic';
+  starterModId: string | null = null;
   bonusChime = false;
+  bonusGem = false;
 
   hp = 4;
   maxHp = 4;
@@ -396,6 +465,10 @@ export class VectorSim {
   private tempBumperGrace = 0;
   private turnOrbsSpawned = 0;
   private nextId = 1;
+  private allClearTimer = -1;
+  private pendingRepulsorBlast = false;
+  private distSinceBoomEmber = 0;
+  private lastBoomPos = { x: 0, y: 0 };
 
   // Boomerang rest animation
   private boomFrom = { x: 0, y: 0 };
@@ -408,12 +481,12 @@ export class VectorSim {
   private restTimer = 0;
 
   // Enemy turn state
-  private enemyTurnTimer = 0;
-  private enemyTurnDuration = 0.44;
+  enemyTurnTimer = 0;
+  enemyTurnDuration = 0.44;
   private enemyTurnHurtDone = false;
   private enemyActions: EnemyTurnAction[] = [];
 
-  // Pending spawns (splitter minis)
+  // Pending spawns (splitter minis / boss summons)
   private pendingMinis: { x: number; y: number; vx: number; vy: number }[] = [];
 
   stats: VectorStats = this.freshStats();
@@ -484,23 +557,35 @@ export class VectorSim {
       .filter((u): u is UpgradeDef => Boolean(u));
   }
 
-  isBossStage(): boolean {
-    return this.stage === 7 || (this.stage > 7 && this.stage % 5 === 2);
+  isBossStage(stage = this.stage): boolean {
+    return stage === TOTAL_STAGES || (stage > TOTAL_STAGES && stage % 5 === 2);
   }
 
-  getBossShieldPositions(boss: VectorEnemy): { x: number; y: number; r: number }[] {
+  getAllBossShields(boss: VectorEnemy): { x: number; y: number; r: number; index: 0 | 1; broken: boolean; turnsLeft: number }[] {
     return [
       {
         x: boss.x + Math.cos(boss.shieldAngle) * boss.shieldOrbitR,
         y: boss.y + Math.sin(boss.shieldAngle) * boss.shieldOrbitR,
         r: boss.shieldR,
+        index: 0,
+        broken: boss.shieldBrokenTurns[0] > 0,
+        turnsLeft: boss.shieldBrokenTurns[0],
       },
       {
         x: boss.x + Math.cos(boss.shieldAngle + Math.PI) * boss.shieldOrbitR,
         y: boss.y + Math.sin(boss.shieldAngle + Math.PI) * boss.shieldOrbitR,
         r: boss.shieldR,
+        index: 1,
+        broken: boss.shieldBrokenTurns[1] > 0,
+        turnsLeft: boss.shieldBrokenTurns[1],
       },
     ];
+  }
+
+  getBossShieldPositions(boss: VectorEnemy): { x: number; y: number; r: number; index: 0 | 1 }[] {
+    return this.getAllBossShields(boss)
+      .filter((s) => !s.broken)
+      .map(({ x, y, r, index }) => ({ x, y, r, index }));
   }
 
   getOrbitSatellitePos(): { x: number; y: number; r: number } {
@@ -511,7 +596,11 @@ export class VectorSim {
     };
   }
 
-  startNewRun(seedCode?: string, cozy = false): void {
+  getOvertimeTurnsLeft(): number {
+    return Math.max(0, OVERTIME_DAMAGE_TURN - this.stageTurn);
+  }
+
+  startNewRun(seedCode?: string, cozy = false, skipStarterMod = false): void {
     this.seedCode = normalizeSeedCode(seedCode);
     this.rng = createRNG(this.seedCode);
     this.cozy = Boolean(cozy);
@@ -519,7 +608,9 @@ export class VectorSim {
     this.isEncore = false;
     this.won = false;
     this.roomArchetype = 'classic';
+    this.starterModId = null;
     this.bonusChime = false;
+    this.bonusGem = false;
     this.hp = 4;
     this.maxHp = 4;
     this.tempShields = 0;
@@ -533,8 +624,18 @@ export class VectorSim {
     this.turnChain = 0;
     this.shotTime = 0;
     this.maxShotSeconds = 0;
+    this.allClearTimer = -1;
+    this.pendingRepulsorBlast = false;
     this.nextId = 1;
     this.stats = this.freshStats();
+
+    if (!skipStarterMod) {
+      const starter = this.rng.pick(STARTER_VECTOR_MODS);
+      this.starterModId = starter;
+      this.upgradeSet.add(starter);
+      this.upgrades.push(starter);
+    }
+
     this.setupStage();
   }
 
@@ -579,6 +680,7 @@ export class VectorSim {
       this.hp = Math.min(this.maxHp, this.hp + 1);
     } else if (chosen.id === 'alley') {
       this.bonusChime = true;
+      this.bonusGem = true;
     }
 
     this.stage += 1;
@@ -608,7 +710,11 @@ export class VectorSim {
     const routes = pickVectorRoutes(this.roomArchetype, this.rng);
     this.routeOptions = routes;
     this.phase = 'offer_route';
-    this.opts.onOfferRoutes?.(routes, `Choose Stage ${this.stage + 1} arena layout & bonus.`);
+    const nextStage = this.stage + 1;
+    const subtitle = this.isBossStage(nextStage)
+      ? `Stage ${nextStage} is the Hex Core Boss! Pick your arena bonus.`
+      : `Choose Stage ${nextStage} arena layout & bonus.`;
+    this.opts.onOfferRoutes?.(routes, subtitle);
   }
 
   private makeObstacle(kind: 'bumper' | 'pillar', x: number, y: number, r: number, temp = false, ttl = 99): Obstacle {
@@ -656,17 +762,19 @@ export class VectorSim {
     const encoreBonus = this.stage >= 8 ? Math.min(3, Math.floor((this.stage - 6) / 2)) : 0;
     switch (kind) {
       case 'stepper':
-        return { r: isMini ? 10 : 14, hp: isMini ? 1 : (this.stage >= 4 ? 3 : 2) + encoreBonus };
+        return { r: isMini ? 10 : 14, hp: isMini ? 1 : (this.stage >= 5 ? 4 : 3) + encoreBonus };
       case 'block':
-        return { r: 18, hp: (this.stage >= 5 ? 4 : 3) + Math.floor(encoreBonus / 2) };
+        return { r: 18, hp: (this.stage >= 5 ? 6 : 5) + Math.floor(encoreBonus / 2) };
       case 'charger':
-        return { r: 15, hp: (this.stage >= 4 ? 4 : 3) + encoreBonus };
+        return { r: 15, hp: (this.stage >= 4 ? 5 : 4) + encoreBonus };
       case 'sniper':
-        return { r: 14, hp: (this.stage >= 5 ? 3 : 2) + encoreBonus };
+        return { r: 14, hp: (this.stage >= 5 ? 4 : 3) + encoreBonus };
       case 'splitter':
-        return { r: 15, hp: (this.stage >= 4 ? 4 : 3) + encoreBonus };
-      case 'boss':
-        return { r: 26, hp: 20 + (this.stage >= 8 ? (this.stage - 7) * 4 : 0) };
+        return { r: 15, hp: (this.stage >= 4 ? 5 : 4) + encoreBonus };
+      case 'boss': {
+        const encoreBoss = this.stage > TOTAL_STAGES ? Math.floor((this.stage - TOTAL_STAGES) / 5 + 1) * 6 : 0;
+        return { r: 26, hp: 30 + encoreBoss };
+      }
     }
   }
 
@@ -694,6 +802,7 @@ export class VectorSim {
       shieldAngle: this.rng.float(0, Math.PI * 2),
       shieldOrbitR: kind === 'boss' ? 54 : 0,
       shieldR: kind === 'boss' ? 10.5 : 0,
+      shieldBrokenTurns: [0, 0],
       wallSlamCd: 0,
       intent: null,
     };
@@ -709,6 +818,30 @@ export class VectorSim {
       if (dist(x, y, o.x, o.y) < o.r + r + minGap) return false;
     }
     return true;
+  }
+
+  private findClearSpot(prefX: number, prefY: number, r: number, minGap = 12): { x: number; y: number } {
+    const clampedX = clamp(prefX, ARENA.x + r + minGap, ARENA.right - r - minGap);
+    const clampedY = clamp(prefY, ARENA.y + r + minGap, ARENA.bottom - r - minGap);
+    if (
+      this.clearOfGeometry(clampedX, clampedY, r, minGap) &&
+      this.enemies.every((e) => !e.alive || dist(clampedX, clampedY, e.x, e.y) >= e.r + r + 8) &&
+      dist(clampedX, clampedY, this.player.x, this.player.y) >= this.player.r + r + 20
+    ) {
+      return { x: Math.round(clampedX), y: Math.round(clampedY) };
+    }
+    for (let rad = 18; rad <= 120; rad += 18) {
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI * 2) / 8;
+        const tx = clamp(clampedX + Math.cos(a) * rad, ARENA.x + r + minGap, ARENA.right - r - minGap);
+        const ty = clamp(clampedY + Math.sin(a) * rad, ARENA.y + r + minGap, ARENA.bottom - r - minGap);
+        if (!this.clearOfGeometry(tx, ty, r, minGap)) continue;
+        if (this.enemies.some((e) => e.alive && dist(tx, ty, e.x, e.y) < e.r + r + 8)) continue;
+        if (dist(tx, ty, this.player.x, this.player.y) < this.player.r + r + 20) continue;
+        return { x: Math.round(tx), y: Math.round(ty) };
+      }
+    }
+    return { x: Math.round(clampedX), y: Math.round(clampedY) };
   }
 
   private setupStage(): void {
@@ -734,6 +867,8 @@ export class VectorSim {
     this.bossPhaseTick = 0;
     this.shotTime = 0;
     this.turnChain = 0;
+    this.allClearTimer = -1;
+    this.pendingRepulsorBlast = false;
 
     if (this.cozy) {
       this.hp = this.maxHp;
@@ -754,7 +889,6 @@ export class VectorSim {
     const aw = ARENA.w;
 
     if (this.isBossStage()) {
-      // Boss Arena with 2 orbiting Shield Bumpers + tactical cover + flanking Pop-Gems
       this.obstacles.push(
         this.makeObstacle('pillar', ox + 88, oy + 266, 18),
         this.makeObstacle('pillar', ox + aw - 88, oy + 266, 18),
@@ -780,11 +914,15 @@ export class VectorSim {
       this.gems.push(this.makeGem(ox + 58, oy + 178), this.makeGem(ox + aw - 58, oy + 178));
 
       const boss = this.createEnemy('boss', ARENA.cx, oy + 132);
-      this.enemies.push(
-        boss,
-        this.createEnemy('sniper', ox + 66, oy + 196),
-        this.createEnemy('block', ox + aw - 68, oy + 202)
-      );
+      this.enemies.push(boss);
+      const sSpot = this.findClearSpot(ox + 64, oy + 196, 14, 12);
+      this.enemies.push(this.createEnemy('sniper', sSpot.x, sSpot.y, 4));
+      const bSpot = this.findClearSpot(ox + aw - 66, oy + 200, 18, 12);
+      this.enemies.push(this.createEnemy('block', bSpot.x, bSpot.y, 5));
+      const cSpot = this.findClearSpot(ARENA.cx, oy + 216, 15, 12);
+      this.enemies.push(this.createEnemy('charger', cSpot.x, cSpot.y, 5));
+      const tSpot = this.findClearSpot(ARENA.cx - 48, oy + 110, 14, 12);
+      this.enemies.push(this.createEnemy('stepper', tSpot.x, tSpot.y, 3));
     } else {
       this.buildStageLayout(archetypeId);
       const roster = this.buildEnemyRoster();
@@ -806,29 +944,25 @@ export class VectorSim {
           const idx = this.enemies.length;
           const fx = clamp(ox + 72 + ((idx * 68) % 210), ox + 46, ox + aw - 46);
           const fy = clamp(oy + 82 + Math.floor(idx / 4) * 56, oy + 60, oy + 236);
-          this.enemies.push(this.createEnemy(item.kind, fx, fy, item.hp));
+          const spot = this.findClearSpot(fx, fy, spec.r, 12);
+          this.enemies.push(this.createEnemy(item.kind, spot.x, spot.y, item.hp));
         }
       }
 
       // 1–2 Pop-Gems per room for joyful confetti knockback chains
       const gemCount = this.stage === 1 ? 2 : this.rng.chance(0.75) ? 2 : 1;
       for (let g = 0; g < gemCount; g++) {
-        for (let attempt = 0; attempt < 60; attempt++) {
-          const gx = this.rng.float(ox + 50, ox + aw - 50);
-          const gy = this.rng.float(oy + 96, oy + 365);
-          if (!this.clearOfGeometry(gx, gy, GEM_R, 16)) continue;
-          if (dist(gx, gy, this.player.x, this.player.y) < 58) continue;
-          if (this.enemies.some((e) => dist(gx, gy, e.x, e.y) < e.r + GEM_R + 18)) continue;
-          if (this.gems.some((gm) => dist(gx, gy, gm.x, gm.y) < 62)) continue;
-          this.gems.push(this.makeGem(gx, gy));
-          break;
-        }
+        this.placeRandomGem();
       }
     }
 
     if (this.bonusChime) {
       this.bonusChime = false;
       this.placeRandomChime(oy + 125, oy + 350);
+    }
+    if (this.bonusGem) {
+      this.bonusGem = false;
+      this.placeRandomGem();
     }
 
     // Optional bonus guard pedestal behind a fun bank shot (Stage 2+)
@@ -857,6 +991,22 @@ export class VectorSim {
 
     this.phase = 'aim';
     this.computeIntents();
+  }
+
+  private placeRandomGem(): void {
+    const ox = ARENA.x;
+    const oy = ARENA.y;
+    const aw = ARENA.w;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const gx = this.rng.float(ox + 50, ox + aw - 50);
+      const gy = this.rng.float(oy + 96, oy + 365);
+      if (!this.clearOfGeometry(gx, gy, GEM_R, 16)) continue;
+      if (dist(gx, gy, this.player.x, this.player.y) < 58) continue;
+      if (this.enemies.some((e) => dist(gx, gy, e.x, e.y) < e.r + GEM_R + 18)) continue;
+      if (this.gems.some((gm) => dist(gx, gy, gm.x, gm.y) < 62)) continue;
+      this.gems.push(this.makeGem(gx, gy));
+      return;
+    }
   }
 
   private placeRandomChime(yMin: number, yMax: number): void {
@@ -961,52 +1111,58 @@ export class VectorSim {
   private buildEnemyRoster(): { kind: EnemyKind; hp?: number }[] {
     if (this.stage === 1) {
       return [
+        { kind: 'stepper', hp: 3 },
+        { kind: 'stepper', hp: 3 },
         { kind: 'stepper', hp: 2 },
-        { kind: 'stepper', hp: 2 },
-        { kind: 'stepper', hp: 1 },
       ];
     }
     if (this.stage === 2) {
       return [
-        { kind: 'stepper', hp: 2 },
-        { kind: 'block', hp: 3 },
-        { kind: 'charger', hp: 2 },
-        { kind: 'sniper', hp: 2 },
+        { kind: 'stepper', hp: 3 },
+        { kind: 'block', hp: 4 },
+        { kind: 'charger', hp: 3 },
+        { kind: 'sniper', hp: 3 },
       ];
     }
     if (this.stage === 3) {
       return [
-        { kind: 'stepper', hp: 2 },
-        { kind: 'splitter', hp: 3 },
-        { kind: 'sniper', hp: 2 },
-        { kind: 'charger', hp: 3 },
+        { kind: 'stepper', hp: 3 },
+        { kind: 'stepper', hp: 3 },
+        { kind: 'splitter', hp: 4 },
+        { kind: 'sniper', hp: 3 },
+        { kind: 'charger', hp: 4 },
       ];
     }
     if (this.stage === 4) {
       return [
-        { kind: 'block', hp: 3 },
-        { kind: 'charger', hp: 3 },
-        { kind: 'splitter', hp: 3 },
-        { kind: 'sniper', hp: 2 },
-        { kind: 'stepper', hp: 2 },
+        { kind: 'block', hp: 5 },
+        { kind: 'charger', hp: 4 },
+        { kind: 'splitter', hp: 4 },
+        { kind: 'sniper', hp: 4 },
+        { kind: 'stepper', hp: 4 },
+        { kind: 'stepper', hp: 3 },
       ];
     }
     if (this.stage === 5) {
       return [
-        { kind: 'sniper', hp: 3 },
-        { kind: 'block', hp: 3 },
+        { kind: 'sniper', hp: 4 },
+        { kind: 'block', hp: 5 },
+        { kind: 'charger', hp: 5 },
+        { kind: 'splitter', hp: 5 },
+        { kind: 'sniper', hp: 4 },
         { kind: 'charger', hp: 4 },
-        { kind: 'splitter', hp: 4 },
         { kind: 'stepper', hp: 3 },
       ];
     }
     if (this.stage === 6) {
       return [
-        { kind: 'splitter', hp: 4 },
+        { kind: 'splitter', hp: 5 },
+        { kind: 'charger', hp: 5 },
+        { kind: 'block', hp: 6 },
+        { kind: 'sniper', hp: 4 },
+        { kind: 'sniper', hp: 4 },
+        { kind: 'stepper', hp: 4 },
         { kind: 'charger', hp: 4 },
-        { kind: 'block', hp: 4 },
-        { kind: 'sniper', hp: 3 },
-        { kind: 'sniper', hp: 3 },
       ];
     }
     // Encore escalating mix
@@ -1080,7 +1236,7 @@ export class VectorSim {
   computeIntents(): void {
     const px = this.player.x;
     const py = this.player.y;
-    const overtime = Math.max(0, this.stageTurn - 9);
+    const overtime = Math.max(0, this.stageTurn - (OVERTIME_ESCALATE_TURN - 1));
 
     for (const e of this.enemies) {
       if (!e.alive || e.hp <= 0) continue;
@@ -1093,7 +1249,7 @@ export class VectorSim {
       }
 
       if (e.kind === 'stepper' || e.kind === 'splitter' || e.kind === 'block') {
-        const baseStep = e.kind === 'block' ? 50 : e.kind === 'splitter' ? 70 : e.isMini ? 62 : 84;
+        const baseStep = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
         const stepDist = baseStep + Math.min(125, overtime * 24);
         const d = Math.min(stepDist, Math.max(0, n.d - (e.r + this.player.r - 2)));
         e.intent = {
@@ -1104,7 +1260,7 @@ export class VectorSim {
           dirY: n.y,
         };
       } else if (e.kind === 'charger') {
-        const dashLen = 175 + Math.min(130, overtime * 22);
+        const dashLen = 215 + Math.min(130, overtime * 22);
         const ray = this.castLaserRay(e.x, e.y, n.x, n.y, dashLen, e.id);
         const stopD = Math.max(0, ray.dist - e.r);
         e.intent = {
@@ -1139,7 +1295,7 @@ export class VectorSim {
           }
           e.intent = { type: 'radial', targetX: e.x, targetY: e.y, dirX: n.x, dirY: n.y, rays };
         } else if (cycle === 1) {
-          const dashLen = 205 + Math.min(115, overtime * 20);
+          const dashLen = 245 + Math.min(115, overtime * 20);
           const ray = this.castLaserRay(e.x, e.y, n.x, n.y, dashLen, e.id);
           const stopD = Math.max(0, ray.dist - e.r);
           e.intent = {
@@ -1152,13 +1308,21 @@ export class VectorSim {
           };
         } else {
           const ray = this.castLaserRay(e.x, e.y, n.x, n.y, 640, e.id);
+          const shouldSummon = this.enemies.filter((x) => x.alive && x.kind !== 'boss').length < 2;
+          let summonPos: { x: number; y: number } | undefined;
+          if (shouldSummon) {
+            const prefX = clamp(e.x + (this.stageTurn % 2 === 0 ? -74 : 74), ARENA.x + 42, ARENA.right - 42);
+            const prefY = clamp(e.y + 54, ARENA.y + 62, ARENA.bottom - 180);
+            summonPos = this.findClearSpot(prefX, prefY, 10, 12);
+          }
           e.intent = {
             type: 'laser',
             targetX: ray.endX,
             targetY: ray.endY,
             dirX: n.x,
             dirY: n.y,
-            summon: this.enemies.filter((x) => x.alive && x.kind !== 'boss').length < 2,
+            summon: shouldSummon,
+            summonPos,
           };
         }
       }
@@ -1166,9 +1330,9 @@ export class VectorSim {
   }
 
   /**
-   * Predict shot trajectory, bounces (up to 2), horizontal WARP_WALLS wrap,
-   * GHOST_TWIN mirror path, first hit target + knockback outcome, and rest halos.
-   * `(dx, dy)` is the launch vector in world px (opposite of drag pullback).
+   * True-physics preview using the exact same substepped drag, restitution, boost lanes,
+   * pocket lip bounces, chimes, boss shields, WARP_WALLS, PHASE_BANK, Pop-Gems,
+   * Guard Pedestals, Boomerang arc, knockback simulation, and rest-position danger check.
    */
   previewShot(dx: number, dy: number): ShotPreview {
     const dragLen = Math.hypot(dx, dy);
@@ -1182,166 +1346,385 @@ export class VectorSim {
     let vy = n.y * startSpeed;
     const r = this.player.r;
     const dt = 1 / 60;
+    const previewSubsteps = 2;
+    const subDt = dt / previewSubsteps;
 
     const hasWarp = this.has('WARP_WALLS');
     const hasPhase = this.has('PHASE_BANK');
+    const hasPinball = this.has('PINBALL_COIL');
     const hasMag = this.has('MAGNETIC_REST');
     const hasRep = this.has('REPULSOR_HALO');
     const hasBumperWake = this.has('BUMPER_WAKE');
     const hasBankPulse = this.has('BANK_PULSE');
+    const hasBoom = this.has('BOOMERANG_REST');
 
     const points: PreviewPoint[] = [{ x, y }];
     const bouncePoints: ShotPreview['bouncePoints'] = [];
     const bankPulseMarks: ShotPreview['bankPulseMarks'] = [];
+    const gemHits: ShotPreview['gemHits'] = [];
+    const gemSeen = new Set<number>();
+    const chimeCds = new Map<number, number>();
+    let pedestalHit = false;
     let firstWallBounce: { x: number; y: number } | null = null;
     let hitTarget: ShotPreview['hitTarget'] = null;
     let knockback: ShotPreview['knockback'] = null;
     let bounces = 0;
     let pulseCharge = 0;
     let warps = 0;
-    let traveled = 0;
-    const maxTravel = lerp(340, 740, power01);
+    let tElapsed = 0;
+    let postHitFrames = 0;
 
-    for (let i = 0; i < 200 && traveled < maxTravel; i++) {
-      for (const lane of this.boostLanes) {
-        if (pointInBoostLane(x, y, lane, 4)) {
-          vx += lane.dirX * 14;
-          vy += lane.dirY * 14;
-          const spd = Math.hypot(vx, vy);
-          if (spd > MAX_SPEED) {
-            vx = (vx / spd) * MAX_SPEED;
-            vy = (vy / spd) * MAX_SPEED;
+    // Collect boss shield snapshots (live intact shields at current angle)
+    const shields: { x: number; y: number; r: number }[] = [];
+    for (const e of this.enemies) {
+      if (!e.alive || e.kind !== 'boss') continue;
+      for (const sh of this.getBossShieldPositions(e)) {
+        shields.push({ x: sh.x, y: sh.y, r: sh.r });
+      }
+    }
+
+    const maxFrames = 145;
+    for (let i = 0; i < maxFrames; i++) {
+      tElapsed += dt;
+      const dampBase = tElapsed > SOFT_DAMP_START ? 0.06 : PLAYER_DRAG_BASE;
+
+      let stopAfterFrame = false;
+      for (let s = 0; s < previewSubsteps; s++) {
+        for (const [k, v] of chimeCds) {
+          if (v - subDt <= 0) chimeCds.delete(k);
+          else chimeCds.set(k, v - subDt);
+        }
+
+        // Boost lanes
+        for (const lane of this.boostLanes) {
+          if (pointInBoostLane(x, y, lane, 4)) {
+            vx += lane.dirX * 980 * subDt;
+            vy += lane.dirY * 980 * subDt;
+            const spd = Math.hypot(vx, vy);
+            if (spd > MAX_SPEED) {
+              vx = (vx / spd) * MAX_SPEED;
+              vy = (vy / spd) * MAX_SPEED;
+            }
           }
         }
-      }
 
-      const sx = vx * dt;
-      const sy = vy * dt;
-      x += sx;
-      y += sy;
-      traveled += Math.hypot(sx, sy);
+        x += vx * subDt;
+        y += vy * subDt;
 
-      // Horizontal warp or side walls
-      let bounced = false;
-      if (hasWarp && warps < 2 && (x < ARENA.x + 1 || x > ARENA.right - 1)) {
-        const fromX = x < ARENA.x + 1 ? ARENA.x : ARENA.right;
-        const toX = x < ARENA.x + 1 ? ARENA.right - r * 0.5 : ARENA.x + r * 0.5;
-        points.push({ x: fromX, y, warpBreak: true });
-        x = toX;
-        points.push({ x, y, warpResume: true });
-        bouncePoints.push({ x: toX, y, kind: 'warp' });
-        warps++;
-        bounces++;
-        if (hasBankPulse && pulseCharge < 3) {
-          pulseCharge++;
-          bankPulseMarks.push({ x, y, charge: pulseCharge });
+        // Chime speed refresh
+        for (const ch of this.chimes) {
+          if (chimeCds.has(ch.id)) continue;
+          if (dist(x, y, ch.x, ch.y) < r + ch.r) {
+            chimeCds.set(ch.id, 0.34);
+            const spd = Math.hypot(vx, vy);
+            if (spd > 20 && spd < MAX_SPEED) {
+              const boost = Math.min(MAX_SPEED, Math.max(spd * 1.24, 380));
+              vx = (vx / spd) * boost;
+              vy = (vy / spd) * boost;
+            }
+          }
         }
-      } else {
-        if (x - r < ARENA.x) {
-          x = ARENA.x + r;
-          vx = Math.abs(vx) * 0.94;
+
+        // Pedestal & Gem detection (only record before stopping too far post-hit)
+        if (!hitTarget || postHitFrames < 30) {
+          for (const ped of this.pedestals) {
+            if (!ped.collected && dist(x, y, ped.x, ped.y) < r + ped.r + 3) {
+              pedestalHit = true;
+            }
+          }
+          for (const g of this.gems) {
+            if (g.alive && !gemSeen.has(g.id) && dist(x, y, g.x, g.y) < r + g.r) {
+              gemSeen.add(g.id);
+              gemHits.push({ x: g.x, y: g.y, r: 74 });
+            }
+          }
+        }
+
+        // Drag
+        const drag = Math.pow(dampBase, subDt);
+        vx *= drag;
+        vy *= drag;
+        if (Math.hypot(vx, vy) < 8) {
+          vx = 0;
+          vy = 0;
+        }
+
+        // Void pocket lip bounce (matches player physics)
+        for (const pkt of this.pockets) {
+          if (dist(x, y, pkt.x, pkt.y) < pkt.r + r * 0.55) {
+            const dot = vx * pkt.nx + vy * pkt.ny;
+            if (dot < 0) {
+              vx = (vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
+              vy = (vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
+            }
+            x = pkt.x + pkt.nx * (pkt.r + r * 0.65);
+            y = pkt.y + pkt.ny * (pkt.r + r * 0.65);
+          }
+        }
+
+        // Walls & WARP_WALLS
+        let bounced = false;
+        let wasWarp = false;
+        const minX = ARENA.x + r;
+        const maxX = ARENA.right - r;
+        const minY = ARENA.y + r;
+        const maxY = ARENA.bottom - r;
+
+        if (hasWarp && warps < MAX_PORTAL_WARPS) {
+          if (x < ARENA.x - 1) {
+            if (!hitTarget) points.push({ x: ARENA.x, y, warpBreak: true });
+            x = ARENA.right - 3;
+            if (!hitTarget) points.push({ x, y, warpResume: true });
+            warps++;
+            bounced = true;
+            wasWarp = true;
+          } else if (x > ARENA.right + 1) {
+            if (!hitTarget) points.push({ x: ARENA.right, y, warpBreak: true });
+            x = ARENA.x + 3;
+            if (!hitTarget) points.push({ x, y, warpResume: true });
+            warps++;
+            bounced = true;
+            wasWarp = true;
+          }
+        } else {
+          if (x < minX) {
+            x = minX;
+            vx = Math.abs(vx) * WALL_RESTITUTION;
+            bounced = true;
+          } else if (x > maxX) {
+            x = maxX;
+            vx = -Math.abs(vx) * WALL_RESTITUTION;
+            bounced = true;
+          }
+        }
+        if (y < minY) {
+          y = minY;
+          vy = Math.abs(vy) * WALL_RESTITUTION;
           bounced = true;
-        } else if (x + r > ARENA.right) {
-          x = ARENA.right - r;
-          vx = -Math.abs(vx) * 0.94;
+        } else if (y > maxY) {
+          y = maxY;
+          vy = -Math.abs(vy) * WALL_RESTITUTION;
           bounced = true;
         }
-      }
-      if (y - r < ARENA.y) {
-        y = ARENA.y + r;
-        vy = Math.abs(vy) * 0.94;
-        bounced = true;
-      } else if (y + r > ARENA.bottom) {
-        y = ARENA.bottom - r;
-        vy = -Math.abs(vy) * 0.94;
-        bounced = true;
-      }
 
-      if (bounced) {
-        if (!firstWallBounce) firstWallBounce = { x, y };
-        bouncePoints.push({ x, y, kind: 'wall' });
-        if (hasBankPulse && pulseCharge < 3) {
-          pulseCharge++;
-          bankPulseMarks.push({ x, y, charge: pulseCharge });
-        }
-        bounces++;
-        points.push({ x, y });
-        if (bounces >= 2 && hitTarget) break;
-      }
-
-      // Obstacles
-      for (const obs of this.obstacles) {
-        const odx = x - obs.x;
-        const ody = y - obs.y;
-        const od = Math.hypot(odx, ody);
-        if (od < r + obs.r && od > 1e-4) {
-          const onx = odx / od;
-          const ony = ody / od;
-          x = obs.x + onx * (r + obs.r + 0.5);
-          y = obs.y + ony * (r + obs.r + 0.5);
-          const dot = vx * onx + vy * ony;
-          if (dot < 0) {
-            const rest = obs.kind === 'bumper' ? (this.has('PINBALL_COIL') ? 1.16 : 1.06) : 0.94;
-            vx = (vx - 2 * dot * onx) * rest;
-            vy = (vy - 2 * dot * ony) * rest;
-            bouncePoints.push({ x, y, kind: obs.kind });
-            if (hasBankPulse && pulseCharge < 3 && obs.kind === 'bumper') {
+        if (bounced) {
+          bounces++;
+          if (!wasWarp && !firstWallBounce) firstWallBounce = { x, y };
+          if (!hitTarget) {
+            bouncePoints.push({ x, y, kind: wasWarp ? 'warp' : 'wall' });
+            if (hasBankPulse && pulseCharge < 3) {
               pulseCharge++;
               bankPulseMarks.push({ x, y, charge: pulseCharge });
             }
-            bounces++;
-            points.push({ x, y });
+            if (!wasWarp) points.push({ x, y });
+          }
+        }
+
+        // Obstacles (bumpers & pillars)
+        for (const obs of this.obstacles) {
+          const odx = x - obs.x;
+          const ody = y - obs.y;
+          const od = Math.hypot(odx, ody);
+          if (od < r + obs.r && od > 1e-4) {
+            const onx = odx / od;
+            const ony = ody / od;
+            x = obs.x + onx * (r + obs.r + 0.5);
+            y = obs.y + ony * (r + obs.r + 0.5);
+            const vn = vx * onx + vy * ony;
+            if (vn < 0) {
+              const rest = obs.kind === 'bumper' ? (hasPinball ? 1.16 : 1.08) : 0.94;
+              vx -= (1 + rest) * vn * onx;
+              vy -= (1 + rest) * vn * ony;
+              if (obs.kind === 'bumper' && hasPinball) {
+                const spd = Math.hypot(vx, vy);
+                const boosted = Math.min(MAX_SPEED, Math.max(spd * 1.1, 440));
+                if (spd > 1e-3) {
+                  vx = (vx / spd) * boosted;
+                  vy = (vy / spd) * boosted;
+                }
+              } else {
+                const spd = Math.hypot(vx, vy);
+                if (spd > MAX_SPEED) {
+                  vx = (vx / spd) * MAX_SPEED;
+                  vy = (vy / spd) * MAX_SPEED;
+                }
+              }
+              bounces++;
+              if (!hitTarget) {
+                bouncePoints.push({ x, y, kind: obs.kind });
+                if (hasBankPulse && pulseCharge < 3) {
+                  pulseCharge++;
+                  bankPulseMarks.push({ x, y, charge: pulseCharge });
+                }
+                points.push({ x, y });
+              }
+            }
+          }
+        }
+
+        // Boss orbiting shields (current snapshot)
+        for (const sh of shields) {
+          const sdx = x - sh.x;
+          const sdy = y - sh.y;
+          const sd = Math.hypot(sdx, sdy);
+          if (sd < r + sh.r && sd > 1e-4) {
+            const snx = sdx / sd;
+            const sny = sdy / sd;
+            x = sh.x + snx * (r + sh.r + 0.6);
+            y = sh.y + sny * (r + sh.r + 0.6);
+            const vn = vx * snx + vy * sny;
+            if (vn < 0) {
+              vx -= 2.04 * vn * snx;
+              vy -= 2.04 * vn * sny;
+              const spd = Math.hypot(vx, vy);
+              if (spd > MAX_SPEED) {
+                vx = (vx / spd) * MAX_SPEED;
+                vy = (vy / spd) * MAX_SPEED;
+              }
+              bounces++;
+              if (!hitTarget) {
+                bouncePoints.push({ x, y, kind: 'shield' });
+                points.push({ x, y });
+              }
+            }
+          }
+        }
+
+        // First enemy hit prediction
+        if (!hitTarget) {
+          for (const e of this.enemies) {
+            if (!e.alive || e.hp <= 0) continue;
+            const edx = e.x - x;
+            const edy = e.y - y;
+            const ed = Math.hypot(edx, edy);
+            if (ed < r + e.r && ed > 1e-4) {
+              const knx = edx / ed;
+              const kny = edy / ed;
+              const impactSpeed = Math.hypot(vx, vy);
+              const isBankShot = bounces >= 1 && impactSpeed >= BANK_POWER_MIN_SPEED;
+              const isPower = impactSpeed >= POWER_HIT_SPEED || isBankShot;
+              const predictedDmg = isPower ? 2 : 1;
+              const mass = enemyMass(e.kind);
+              const kbSpeed = clamp(275 + impactSpeed * 0.56, 265, 560) * mass * (isBankShot ? 1.12 : 1);
+              const phaseThrough = hasPhase && bounces >= 1;
+              const diesOnImpact = e.hp <= predictedDmg;
+              const kbSim = diesOnImpact ? null : this.predictKnockOutcome(e, knx * kbSpeed, kny * kbSpeed);
+              const isLethal = diesOnImpact || (e.kind !== 'boss' && kbSim?.outcome === 'void');
+
+              hitTarget = {
+                id: e.id,
+                x: e.x,
+                y: e.y,
+                r: e.r,
+                kind: e.kind,
+                phaseThrough,
+                predictedDmg,
+                isLethal,
+                isBankShot,
+                impactSpeed,
+              };
+              knockback = kbSim
+                ? {
+                    x: e.x,
+                    y: e.y,
+                    dx: knx,
+                    dy: kny,
+                    len: Math.round(kbSim.dist),
+                    path: kbSim.path,
+                    outcome: kbSim.outcome,
+                  }
+                : null;
+              points.push({ x, y });
+
+              // Simulate bounce for accurate post-hit rest position (unless phasing through)
+              if (phaseThrough) {
+                const spd = Math.min(MAX_SPEED, impactSpeed * 1.1);
+                if (impactSpeed > 1e-3) {
+                  vx = (vx / impactSpeed) * spd;
+                  vy = (vy / impactSpeed) * spd;
+                }
+              } else {
+                const ov = r + e.r - ed;
+                x -= knx * ov * 0.62;
+                y -= kny * ov * 0.62;
+                const vn = vx * knx + vy * kny;
+                if (vn > 0) {
+                  const bounceRest = e.kind === 'block' ? 1.08 : 0.88;
+                  vx -= (1 + bounceRest * 0.68) * vn * knx;
+                  vy -= (1 + bounceRest * 0.68) * vn * kny;
+                }
+              }
+              break;
+            }
           }
         }
       }
 
-      // First enemy hit prediction
-      if (!hitTarget) {
-        for (const e of this.enemies) {
-          if (!e.alive || e.hp <= 0) continue;
-          const edx = e.x - x;
-          const edy = e.y - y;
-          const ed = Math.hypot(edx, edy);
-          if (ed < r + e.r) {
-            const kn = normalize(edx, edy);
-            const kbLen = Math.round(48 + power01 * 34);
-            const outcome = this.predictKnockOutcome(e, kn.x, kn.y, kbLen);
-            hitTarget = {
-              id: e.id,
-              x: e.x,
-              y: e.y,
-              r: e.r,
-              kind: e.kind,
-              phaseThrough: hasPhase && bounces >= 1,
-            };
-            knockback = { x: e.x, y: e.y, dx: kn.x, dy: kn.y, len: kbLen, outcome };
-            points.push({ x, y });
-            if (!hasPhase || bounces === 0) break;
-          }
-        }
-        if (hitTarget && (!hasPhase || bounces === 0)) break;
+      if (!hitTarget && i % 3 === 0) points.push({ x, y });
+      if (hitTarget && !hitTarget.phaseThrough) {
+        postHitFrames++;
+        if (postHitFrames >= 55) stopAfterFrame = true;
+      } else if (hitTarget && hitTarget.phaseThrough && i % 4 === 0) {
+        points.push({ x, y });
       }
-
-      if (i % 4 === 0) points.push({ x, y });
-      const drag = Math.pow(0.46, dt);
-      vx *= drag;
-      vy *= drag;
-      if (bounces >= 2 && traveled > 230) break;
-      if (Math.hypot(vx, vy) < SETTLE_SPEED) break;
+      if (Math.hypot(vx, vy) < SETTLE_SPEED) stopAfterFrame = true;
+      if (stopAfterFrame) break;
     }
 
-    const last = points[points.length - 1];
-    if (last.x !== x || last.y !== y) points.push({ x, y });
+    if (!hitTarget) {
+      const last = points[points.length - 1];
+      if (!last || last.x !== x || last.y !== y) points.push({ x, y });
+    }
+
+    // Boomerang predicted rest point & arc
+    let finalX = x;
+    let finalY = y;
+    let boomArc: ShotPreview['boomArc'] = null;
+    if (hasBoom) {
+      const bdx = this.player.x - x;
+      const bdy = this.player.y - y;
+      const bd = Math.hypot(bdx, bdy);
+      if (bd >= 26) {
+        const rn = normalize(bdx, bdy);
+        const reel = clamp(bd * 0.36, 44, 112);
+        const bx2 = clamp(x + rn.x * reel, ARENA.x + r + 6, ARENA.right - r - 6);
+        const by2 = clamp(y + rn.y * reel, ARENA.y + r + 6, ARENA.bottom - r - 6);
+        const rn2 = normalize(bx2 - x, by2 - y);
+        const perpX = -rn2.y;
+        const perpY = rn2.x;
+        boomArc = [];
+        for (let k = 0; k <= 8; k++) {
+          const tt = k / 8;
+          const bulge = Math.sin(tt * Math.PI) * 18;
+          boomArc.push({
+            x: clamp(lerp(x, bx2, tt) + perpX * bulge, ARENA.x + r + 4, ARENA.right - r - 4),
+            y: clamp(lerp(y, by2, tt) + perpY * bulge, ARENA.y + r + 4, ARENA.bottom - r - 4),
+          });
+        }
+        finalX = boomArc[boomArc.length - 1].x;
+        finalY = boomArc[boomArc.length - 1].y;
+      }
+    }
 
     // Mirror preview for GHOST_TWIN
     let mirrorPoints: PreviewPoint[] | null = null;
     if (this.has('GHOST_TWIN')) {
-      mirrorPoints = this.traceMirrorPreview(-n.x, n.y, startSpeed);
+      const baseAngle = Math.atan2(n.y, -n.x);
+      let mDirX = -n.x;
+      let mDirY = n.y;
+      if (Math.abs(n.x) < 0.14) {
+        const spread = n.x >= 0 ? 0.24 : -0.24;
+        mDirX = Math.cos(baseAngle + spread);
+        mDirY = Math.sin(baseAngle + spread);
+      }
+      mirrorPoints = this.traceMirrorPreview(mDirX, mDirY, startSpeed);
     }
 
     const restRings: ShotPreview['restRings'] = [];
-    if (hasMag) restRings.push({ kind: 'magnet', x, y, r: 160 });
-    if (hasRep) restRings.push({ kind: 'repulse', x, y, r: 130 });
+    if (hasMag) restRings.push({ kind: 'magnet', x: finalX, y: finalY, r: 165 });
+    if (hasRep) restRings.push({ kind: 'repulse', x: finalX, y: finalY, r: hasMag ? 145 : 130 });
+
+    const restInDanger = this.isPointInEnemyDanger(finalX, finalY, hitTarget?.isLethal ? hitTarget.id : -1);
 
     const ghostBumper =
       hasBumperWake && firstWallBounce
@@ -1358,13 +1741,45 @@ export class VectorSim {
       mirrorPoints,
       hitTarget,
       knockback,
+      gemHits,
+      pedestalHit,
+      boomArc,
       restRings,
+      restInDanger,
       ghostBumper,
       bankPulseMarks,
-      endX: x,
-      endY: y,
+      endX: finalX,
+      endY: finalY,
       power01,
     };
+  }
+
+  private isPointInEnemyDanger(px: number, py: number, ignoreEnemyId: number): boolean {
+    for (const e of this.enemies) {
+      if (!e.alive || e.id === ignoreEnemyId || e.stunned || !e.intent) continue;
+      const intent = e.intent;
+      if (intent.type === 'laser') {
+        if (pointToSegmentDist(px, py, e.x, e.y, intent.targetX, intent.targetY) <= this.player.r + 3) {
+          return true;
+        }
+      } else if (intent.type === 'radial' && intent.rays) {
+        for (const ray of intent.rays) {
+          if (pointToSegmentDist(px, py, e.x, e.y, ray.endX, ray.endY) <= this.player.r + 3) {
+            return true;
+          }
+        }
+      } else if (intent.type === 'charge' || intent.type === 'boss_charge') {
+        if (pointToSegmentDist(px, py, e.x, e.y, intent.targetX, intent.targetY) <= e.r + this.player.r + 2) {
+          return true;
+        }
+      } else if (intent.type === 'step') {
+        const stepDist = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
+        if (dist(e.x, e.y, px, py) <= stepDist + e.r + this.player.r + 4) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private traceMirrorPreview(dirX: number, dirY: number, startSpeed: number): PreviewPoint[] {
@@ -1374,39 +1789,90 @@ export class VectorSim {
     let vy = dirY * startSpeed;
     const r = this.player.r - 1;
     const dt = 1 / 60;
+    const hasWarp = this.has('WARP_WALLS');
     const pts: PreviewPoint[] = [{ x, y }];
-    let bounces = 0;
+    let warps = 0;
 
-    for (let i = 0; i < 110; i++) {
+    for (let i = 0; i < 85; i++) {
+      for (const lane of this.boostLanes) {
+        if (pointInBoostLane(x, y, lane, 4)) {
+          vx += lane.dirX * 850 * dt;
+          vy += lane.dirY * 850 * dt;
+          const spd = Math.hypot(vx, vy);
+          if (spd > MAX_SPEED) {
+            vx = (vx / spd) * MAX_SPEED;
+            vy = (vy / spd) * MAX_SPEED;
+          }
+        }
+      }
       x += vx * dt;
       y += vy * dt;
+      for (const pkt of this.pockets) {
+        if (dist(x, y, pkt.x, pkt.y) < pkt.r + r * 0.55) {
+          const dot = vx * pkt.nx + vy * pkt.ny;
+          if (dot < 0) {
+            vx = (vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
+            vy = (vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
+          }
+          x = pkt.x + pkt.nx * (pkt.r + r * 0.65);
+          y = pkt.y + pkt.ny * (pkt.r + r * 0.65);
+        }
+      }
       let hit = false;
-      if (x - r < ARENA.x) {
-        x = ARENA.x + r;
-        vx = Math.abs(vx) * 0.94;
-        hit = true;
-      } else if (x + r > ARENA.right) {
-        x = ARENA.right - r;
-        vx = -Math.abs(vx) * 0.94;
-        hit = true;
+      if (hasWarp && warps < MAX_ORB_PORTAL_WARPS) {
+        if (x < ARENA.x - 1) {
+          pts.push({ x: ARENA.x, y, warpBreak: true });
+          x = ARENA.right - 3;
+          pts.push({ x, y, warpResume: true });
+          warps++;
+        } else if (x > ARENA.right + 1) {
+          pts.push({ x: ARENA.right, y, warpBreak: true });
+          x = ARENA.x + 3;
+          pts.push({ x, y, warpResume: true });
+          warps++;
+        }
+      } else {
+        if (x - r < ARENA.x) {
+          x = ARENA.x + r;
+          vx = Math.abs(vx) * WALL_RESTITUTION;
+          hit = true;
+        } else if (x + r > ARENA.right) {
+          x = ARENA.right - r;
+          vx = -Math.abs(vx) * WALL_RESTITUTION;
+          hit = true;
+        }
       }
       if (y - r < ARENA.y) {
         y = ARENA.y + r;
-        vy = Math.abs(vy) * 0.94;
+        vy = Math.abs(vy) * WALL_RESTITUTION;
         hit = true;
       } else if (y + r > ARENA.bottom) {
         y = ARENA.bottom - r;
-        vy = -Math.abs(vy) * 0.94;
+        vy = -Math.abs(vy) * WALL_RESTITUTION;
         hit = true;
       }
-      if (hit) {
-        bounces++;
-        pts.push({ x, y });
-        if (bounces >= 2) break;
+      for (const obs of this.obstacles) {
+        const odx = x - obs.x;
+        const ody = y - obs.y;
+        const od = Math.hypot(odx, ody);
+        if (od < r + obs.r && od > 1e-4) {
+          const onx = odx / od;
+          const ony = ody / od;
+          x = obs.x + onx * (r + obs.r + 0.5);
+          y = obs.y + ony * (r + obs.r + 0.5);
+          const vn = vx * onx + vy * ony;
+          if (vn < 0) {
+            const rest = obs.kind === 'bumper' ? (this.has('PINBALL_COIL') ? 1.18 : 1.06) : 0.92;
+            vx -= (1 + rest) * vn * onx;
+            vy -= (1 + rest) * vn * ony;
+            hit = true;
+          }
+        }
       }
-      if (i % 5 === 0) pts.push({ x, y });
-      vx *= Math.pow(0.42, dt);
-      vy *= Math.pow(0.42, dt);
+      if (hit || i % 4 === 0) pts.push({ x, y });
+      const drag = Math.pow(PLAYER_DRAG_BASE, dt);
+      vx *= drag;
+      vy *= drag;
       if (Math.hypot(vx, vy) < SETTLE_SPEED) break;
     }
     pts.push({ x, y });
@@ -1415,36 +1881,132 @@ export class VectorSim {
 
   private predictKnockOutcome(
     enemy: VectorEnemy,
-    dx: number,
-    dy: number,
-    len: number
-  ): 'void' | 'domino' | 'slam' | 'open' {
-    const maxD = len * 1.45;
-    const steps = 12;
-    for (let i = 1; i <= steps; i++) {
-      const t = (i / steps) * maxD;
-      const px = enemy.x + dx * t;
-      const py = enemy.y + dy * t;
-      for (const p of this.pockets) {
-        if (dist(px, py, p.x, p.y) < p.r + 12) return 'void';
+    initVx: number,
+    initVy: number
+  ): { outcome: 'void' | 'domino' | 'gem' | 'slam' | 'open'; dist: number; path: { x: number; y: number }[] } {
+    let x = enemy.x;
+    let y = enemy.y;
+    let vx = initVx;
+    let vy = initVy;
+    const dt = 1 / 60;
+    const subDt = dt / 2;
+    const slamSpeed = this.has('SPIKE_WALLS')
+      ? enemy.kind === 'boss'
+        ? BOSS_SPIKE_SLAM_SPEED
+        : SPIKE_WALL_SLAM_SPEED
+      : WALL_SLAM_SPEED;
+    const drag = Math.pow(ENEMY_DRAG_BASE, subDt);
+    const path: { x: number; y: number }[] = [{ x, y }];
+    let totalDist = 0;
+
+    for (let i = 0; i < 48; i++) {
+      for (let s = 0; s < 2; s++) {
+        const spd = Math.hypot(vx, vy);
+        if (spd < 10) break;
+
+        for (const lane of this.boostLanes) {
+          if (pointInBoostLane(x, y, lane, 4)) {
+            vx += lane.dirX * 820 * subDt;
+            vy += lane.dirY * 820 * subDt;
+            const ns = Math.hypot(vx, vy);
+            if (ns > 560) {
+              vx = (vx / ns) * 560;
+              vy = (vy / ns) * 560;
+            }
+          }
+        }
+
+        // Gentle pocket lip funneling (non-boss only)
+        if (enemy.kind !== 'boss' && spd >= 24) {
+          for (const pkt of this.pockets) {
+            const pd = dist(x, y, pkt.x, pkt.y);
+            if (pd < pkt.r + enemy.r + 18 && pd > 1e-3) {
+              vx += ((pkt.x - x) / pd) * 220 * subDt;
+              vy += ((pkt.y - y) / pd) * 220 * subDt;
+            }
+          }
+        }
+
+        const nxPos = x + vx * subDt;
+        const nyPos = y + vy * subDt;
+        totalDist += Math.hypot(nxPos - x, nyPos - y);
+        x = nxPos;
+        y = nyPos;
+        vx *= drag;
+        vy *= drag;
+
+        // Pockets
+        for (const pkt of this.pockets) {
+          if (dist(x, y, pkt.x, pkt.y) < pkt.r + 11) {
+            path.push({ x: pkt.x, y: pkt.y });
+            if (enemy.kind === 'boss') {
+              return { outcome: 'slam', dist: totalDist, path };
+            }
+            return { outcome: 'void', dist: totalDist, path };
+          }
+        }
+
+        // Other enemies (domino)
+        for (const other of this.enemies) {
+          if (!other.alive || other.id === enemy.id) continue;
+          if (dist(x, y, other.x, other.y) < enemy.r + other.r + 1) {
+            path.push({ x, y });
+            return { outcome: 'domino', dist: totalDist, path };
+          }
+        }
+
+        // Pop-Gems
+        for (const g of this.gems) {
+          if (g.alive && dist(x, y, g.x, g.y) < enemy.r + g.r) {
+            path.push({ x: g.x, y: g.y });
+            return { outcome: 'gem', dist: totalDist, path };
+          }
+        }
+
+        // Obstacles (both bumpers and pillars!)
+        for (const obs of this.obstacles) {
+          const odx = x - obs.x;
+          const ody = y - obs.y;
+          const od = Math.hypot(odx, ody);
+          if (od < enemy.r + obs.r && od > 1e-4) {
+            path.push({ x, y });
+            if (obs.kind === 'bumper' && spd >= 95) {
+              return { outcome: 'slam', dist: totalDist, path };
+            }
+            const onx = odx / od;
+            const ony = ody / od;
+            x = obs.x + onx * (enemy.r + obs.r + 0.5);
+            y = obs.y + ony * (enemy.r + obs.r + 0.5);
+            const vn = vx * onx + vy * ony;
+            if (vn < 0) {
+              vx -= 1.78 * vn * onx;
+              vy -= 1.78 * vn * ony;
+            }
+          }
+        }
+
+        // Outer walls
+        const hitWall =
+          x - enemy.r < ARENA.x ||
+          x + enemy.r > ARENA.right ||
+          y - enemy.r < ARENA.y ||
+          y + enemy.r > ARENA.bottom;
+        if (hitWall) {
+          const wx = clamp(x, ARENA.x + enemy.r, ARENA.right - enemy.r);
+          const wy = clamp(y, ARENA.y + enemy.r, ARENA.bottom - enemy.r);
+          path.push({ x: wx, y: wy });
+          if (spd >= slamSpeed) {
+            return { outcome: 'slam', dist: totalDist, path };
+          }
+          return { outcome: 'open', dist: totalDist, path };
+        }
       }
-      for (const other of this.enemies) {
-        if (!other.alive || other.id === enemy.id) continue;
-        if (dist(px, py, other.x, other.y) < enemy.r + other.r + 3) return 'domino';
-      }
-      for (const obs of this.obstacles) {
-        if (obs.kind === 'bumper' && dist(px, py, obs.x, obs.y) < enemy.r + obs.r + 2) return 'slam';
-      }
-      if (
-        px - enemy.r <= ARENA.x + 2 ||
-        px + enemy.r >= ARENA.right - 2 ||
-        py - enemy.r <= ARENA.y + 2 ||
-        py + enemy.r >= ARENA.bottom - 2
-      ) {
-        return 'slam';
-      }
+      if (i % 4 === 0) path.push({ x, y });
+      if (Math.hypot(vx, vy) < 16) break;
     }
-    return 'open';
+
+    path.push({ x, y });
+    return { outcome: 'open', dist: totalDist, path };
   }
 
   launchShot(dirX: number, dirY: number, power01: number): boolean {
@@ -1462,6 +2024,8 @@ export class VectorSim {
     this.turnChimeIdx = 0;
     this.turnOrbsSpawned = 0;
     this.shotTime = 0;
+    this.allClearTimer = -1;
+    this.pendingRepulsorBlast = false;
     this.phase = 'shot';
 
     this.startPos = { x: this.player.x, y: this.player.y };
@@ -1496,24 +2060,34 @@ export class VectorSim {
 
     if (this.has('ECHO_PUCK')) {
       this.echoOrigin = { x: this.player.x, y: this.player.y, vx: this.player.vx, vy: this.player.vy };
-      this.echoSpawnDelay = 0.18;
+      this.echoSpawnDelay = 0.16;
     } else {
       this.echoSpawnDelay = -1;
     }
 
     if (this.has('GHOST_TWIN') && this.turnOrbsSpawned < MAX_SECONDARY_ORBS) {
+      const baseAngle = Math.atan2(ny, -nx);
+      let gvx = -this.player.vx;
+      let gvy = this.player.vy;
+      if (Math.abs(nx) < 0.14) {
+        const spread = nx >= 0 ? 0.24 : -0.24;
+        gvx = Math.cos(baseAngle + spread) * speed;
+        gvy = Math.sin(baseAngle + spread) * speed;
+      }
       this.orbs.push({
         id: this.nextId++,
         kind: 'ghost',
         x: this.player.x,
         y: this.player.y,
-        vx: -this.player.vx,
-        vy: this.player.vy,
+        vx: gvx,
+        vy: gvy,
         r: PLAYER_R - 1,
-        life: 3.4,
+        life: 2.8,
         bounces: 0,
+        portalWarps: 0,
         distSinceEmber: 0,
         wallBeams: 0,
+        splitDone: false,
       });
       this.turnOrbsSpawned++;
       this.emitMod('GHOST_TWIN', 'TWIN!', this.player.x, this.player.y);
@@ -1602,10 +2176,12 @@ export class VectorSim {
           vx: this.echoOrigin.vx,
           vy: this.echoOrigin.vy,
           r: PLAYER_R - 1,
-          life: 3.4,
+          life: 2.8,
           bounces: 0,
+          portalWarps: 0,
           distSinceEmber: 0,
           wallBeams: 0,
+          splitDone: false,
         });
         this.turnOrbsSpawned++;
         this.emitMod('ECHO_PUCK', 'ECHO!', this.echoOrigin.x, this.echoOrigin.y);
@@ -1613,14 +2189,14 @@ export class VectorSim {
     }
 
     const subDt = dt / SUBSTEPS;
-    const dampBase = this.shotTime > SOFT_DAMP_START ? 0.06 : 0.22;
+    const dampBase = this.shotTime > SOFT_DAMP_START ? 0.06 : PLAYER_DRAG_BASE;
 
     for (let s = 0; s < SUBSTEPS; s++) {
       this.tickCooldowns(subDt);
       this.stepPlayerPhysics(subDt, dampBase);
       this.stepOrbsPhysics(subDt, dampBase);
       this.stepMoonOrbit();
-      this.stepEnemiesPhysics(subDt, dampBase);
+      this.stepEnemiesPhysics(subDt);
       this.resolveEnemyVsEnemy();
       this.flushPendingMinis();
     }
@@ -1628,7 +2204,19 @@ export class VectorSim {
     // Clean dead orbs
     this.orbs = this.orbs.filter((o) => o.life > 0 && Math.hypot(o.vx, o.vy) >= SETTLE_SPEED);
 
-    // Check immediate all-clear? Wait briefly for stop only if enemies remain
+    // Early-clear snap: never wait 3–5 seconds after the last enemy is popped!
+    if (this.livingEnemies().length === 0) {
+      if (this.allClearTimer < 0) this.allClearTimer = 0.36;
+      this.allClearTimer -= dt;
+      if (this.allClearTimer <= 0) {
+        this.player.vx = 0;
+        this.player.vy = 0;
+        this.orbs = [];
+        this.finishTurnBeforeEnemy();
+        return;
+      }
+    }
+
     const pSpd = Math.hypot(this.player.vx, this.player.vy);
     const anyOrb = this.orbs.length > 0;
     const anyEnemyMoving = this.enemies.some((e) => e.alive && Math.hypot(e.vx, e.vy) >= SETTLE_SPEED);
@@ -1647,6 +2235,36 @@ export class VectorSim {
     }
   }
 
+  private dropEmber(x: number, y: number): void {
+    if (this.embers.length >= MAX_EMBERS) {
+      this.embers.shift();
+    }
+    this.embers.push({ id: this.nextId++, x, y, r: 6.5, alive: true, age: 0 });
+  }
+
+  private applyDraftingWake(cx: number, cy: number, vx: number, vy: number, subDt: number): void {
+    if (!this.has('DRAFTING_WAKE')) return;
+    const spd = Math.hypot(vx, vy);
+    if (spd < 150) return;
+    const wakeX = cx - (vx / spd) * 18;
+    const wakeY = cy - (vy / spd) * 18;
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      const d = dist(cx, cy, e.x, e.y);
+      if (d >= this.player.r + e.r + 4 && d <= this.player.r + e.r + 92) {
+        const toW = normalize(wakeX - e.x, wakeY - e.y);
+        const pull = enemyMass(e.kind) * 520 * subDt;
+        e.vx += toW.x * pull;
+        e.vy += toW.y * pull;
+        if (!this.draftPulled.has(e.id)) {
+          this.draftPulled.add(e.id);
+          this.emitMod('DRAFTING_WAKE', 'WAKE', e.x, e.y);
+        }
+        this.pushWakeLine(e.x, e.y, wakeX, wakeY, '#257A57', 0.14);
+      }
+    }
+  }
+
   private stepPlayerPhysics(subDt: number, dampBase: number): void {
     const p = this.player;
     this.applyBoostLanes(p, 'player', 980 * subDt, MAX_SPEED);
@@ -1661,50 +2279,12 @@ export class VectorSim {
       p.distSinceEmber += Math.hypot(p.x - prevX, p.y - prevY);
       if (p.distSinceEmber >= 34) {
         p.distSinceEmber = 0;
-        if (this.embers.length >= MAX_EMBERS) {
-          this.embers.shift();
-        }
-        this.embers.push({ id: this.nextId++, x: p.x, y: p.y, r: 6.5, alive: true, age: 0 });
+        this.dropEmber(p.x, p.y);
       }
     }
 
-    // DRAFTING_WAKE continuously pulls nearby foes toward slipstream + emits live dashed lines
-    if (this.has('DRAFTING_WAKE')) {
-      const spd = Math.hypot(p.vx, p.vy);
-      if (spd >= 180) {
-        const wakeX = p.x - (p.vx / spd) * 18;
-        const wakeY = p.y - (p.vy / spd) * 18;
-        for (const e of this.enemies) {
-          if (!e.alive) continue;
-          const d = dist(p.x, p.y, e.x, e.y);
-          if (d >= p.r + e.r + 4 && d <= p.r + e.r + 84) {
-            const toW = normalize(wakeX - e.x, wakeY - e.y);
-            const pull = (e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1) * 460 * subDt;
-            e.vx += toW.x * pull;
-            e.vy += toW.y * pull;
-            if (!this.draftPulled.has(e.id)) {
-              this.draftPulled.add(e.id);
-              this.emitMod('DRAFTING_WAKE', 'WAKE', e.x, e.y);
-            }
-            this.pushWakeLine(e.x, e.y, wakeX, wakeY, '#257A57', 0.14);
-          }
-        }
-      }
-    }
-
-    // Gravity sink continuous pull
-    for (const w of this.gravityWells) {
-      for (const e of this.enemies) {
-        if (!e.alive) continue;
-        const d = dist(e.x, e.y, w.x, w.y);
-        if (d < w.r && d > 8) {
-          const n = normalize(w.x - e.x, w.y - e.y);
-          const mass = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1;
-          e.vx += n.x * 260 * mass * subDt;
-          e.vy += n.y * 260 * mass * subDt;
-        }
-      }
-    }
+    // DRAFTING_WAKE
+    this.applyDraftingWake(p.x, p.y, p.vx, p.vy, subDt);
 
     // Toys: Chime Pegs, Pedestals, Pop-Gems
     this.checkChimes(p, 'player', true);
@@ -1726,8 +2306,8 @@ export class VectorSim {
       if (d < pkt.r + p.r * 0.55) {
         const dot = p.vx * pkt.nx + p.vy * pkt.ny;
         if (dot < 0) {
-          p.vx = (p.vx - 2 * dot * pkt.nx) * 0.94;
-          p.vy = (p.vy - 2 * dot * pkt.ny) * 0.94;
+          p.vx = (p.vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
+          p.vy = (p.vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
         }
         p.x = pkt.x + pkt.nx * (pkt.r + p.r * 0.65);
         p.y = pkt.y + pkt.ny * (pkt.r + p.r * 0.65);
@@ -1753,22 +2333,22 @@ export class VectorSim {
     } else {
       if (p.x < minX) {
         p.x = minX;
-        p.vx = Math.abs(p.vx) * 0.94;
+        p.vx = Math.abs(p.vx) * WALL_RESTITUTION;
         this.onPlayerWallBounce(ARENA.x, p.y, 1, 0, false);
       } else if (p.x > maxX) {
         p.x = maxX;
-        p.vx = -Math.abs(p.vx) * 0.94;
+        p.vx = -Math.abs(p.vx) * WALL_RESTITUTION;
         this.onPlayerWallBounce(ARENA.right, p.y, -1, 0, false);
       }
     }
 
     if (p.y < minY) {
       p.y = minY;
-      p.vy = Math.abs(p.vy) * 0.94;
+      p.vy = Math.abs(p.vy) * WALL_RESTITUTION;
       this.onPlayerWallBounce(p.x, ARENA.y, 0, 1, false);
     } else if (p.y > maxY) {
       p.y = maxY;
-      p.vy = -Math.abs(p.vy) * 0.94;
+      p.vy = -Math.abs(p.vy) * WALL_RESTITUTION;
       this.onPlayerWallBounce(p.x, ARENA.bottom, 0, -1, false);
     }
 
@@ -1785,9 +2365,9 @@ export class VectorSim {
         p.y = obs.y + ny * (p.r + obs.r + 0.5);
         const vn = p.vx * nx + p.vy * ny;
         if (vn < 0) {
-          const rest = obs.kind === 'bumper' ? (this.has('PINBALL_COIL') ? 1.18 : 1.08) : 0.94;
-          p.vx = (p.vx - (1 + rest) * vn * nx);
-          p.vy = (p.vy - (1 + rest) * vn * ny);
+          const rest = obs.kind === 'bumper' ? (this.has('PINBALL_COIL') ? 1.16 : 1.08) : 0.94;
+          p.vx -= (1 + rest) * vn * nx;
+          p.vy -= (1 + rest) * vn * ny;
           this.capSpeed(p);
           obs.pulse = 1;
           this.onPlayerBumperBounce(obs.x, obs.y, nx, ny, obs.kind === 'bumper', false);
@@ -1795,7 +2375,7 @@ export class VectorSim {
       }
     }
 
-    // Boss orbiting Shield Bumpers
+    // Boss orbiting Shield Bumpers (intact only — crackable on hard/banked hits!)
     for (const e of this.enemies) {
       if (!e.alive || e.kind !== 'boss') continue;
       for (const sh of this.getBossShieldPositions(e)) {
@@ -1805,6 +2385,7 @@ export class VectorSim {
         if (d < p.r + sh.r && d > 1e-4) {
           const nx = dx / d;
           const ny = dy / d;
+          const preSpd = Math.hypot(p.vx, p.vy);
           p.x = sh.x + nx * (p.r + sh.r + 0.6);
           p.y = sh.y + ny * (p.r + sh.r + 0.6);
           const vn = p.vx * nx + p.vy * ny;
@@ -1812,6 +2393,9 @@ export class VectorSim {
             p.vx -= 2.04 * vn * nx;
             p.vy -= 2.04 * vn * ny;
             this.capSpeed(p);
+            if (preSpd >= 350 || p.bounces >= 1) {
+              this.crackBossShield(e, sh.index, sh.x, sh.y);
+            }
             this.onPlayerBumperBounce(sh.x, sh.y, nx, ny, true, true);
           }
         }
@@ -1823,6 +2407,31 @@ export class VectorSim {
       if (!e.alive) continue;
       this.resolvePlayerEnemy(e);
     }
+  }
+
+  private crackBossShield(boss: VectorEnemy, index?: 0 | 1, hitX?: number, hitY?: number): boolean {
+    if (!boss.alive || boss.kind !== 'boss') return false;
+    let targetIdx: 0 | 1 | -1 = -1;
+    if (index !== undefined && boss.shieldBrokenTurns[index] <= 0) {
+      targetIdx = index;
+    } else if (boss.shieldBrokenTurns[0] <= 0) {
+      targetIdx = 0;
+    } else if (boss.shieldBrokenTurns[1] <= 0) {
+      targetIdx = 1;
+    }
+    if (targetIdx === -1) return false;
+
+    const sx =
+      hitX ??
+      boss.x + Math.cos(boss.shieldAngle + (targetIdx === 1 ? Math.PI : 0)) * boss.shieldOrbitR;
+    const sy =
+      hitY ??
+      boss.y + Math.sin(boss.shieldAngle + (targetIdx === 1 ? Math.PI : 0)) * boss.shieldOrbitR;
+
+    boss.shieldBrokenTurns[targetIdx] = 2;
+    this.emit({ type: 'shield_crack', x: sx, y: sy });
+    this.damageEnemy(boss, 1, 'shield_crack', 0, 0);
+    return true;
   }
 
   private onPlayerWallBounce(hx: number, hy: number, nx: number, ny: number, warp: boolean): void {
@@ -1840,14 +2449,16 @@ export class VectorSim {
     }
 
     // SPLITTER_ORBS triggers on 1st bounce OR 1st enemy hit
-    this.trySplitterOrbs(p.x, p.y, nx, ny);
+    this.trySplitterOrbs(p.x, p.y, p.vx, p.vy, nx, ny, 2);
 
-    // WALL_BEAM
-    if (this.has('WALL_BEAM') && !warp && p.wallBeams < 4 && spd > 90) {
+    // WALL_BEAM fires on wall bounces AND WARP_WALLS portal wraps!
+    if (this.has('WALL_BEAM') && p.wallBeams < 5 && spd > 90) {
       p.wallBeams++;
-      const endX = nx !== 0 ? (nx > 0 ? ARENA.right : ARENA.x) : hx;
-      const endY = ny !== 0 ? (ny > 0 ? ARENA.bottom : ARENA.y) : hy;
-      this.fireBeam(hx, hy, endX, endY, '#D99B26', 9, 'WALL_BEAM');
+      const endX = warp ? (nx > 0 ? ARENA.right : ARENA.x) : nx !== 0 ? (nx > 0 ? ARENA.right : ARENA.x) : hx;
+      const startX = warp ? (nx > 0 ? ARENA.x : ARENA.right) : hx;
+      const endY = warp ? hy : ny !== 0 ? (ny > 0 ? ARENA.bottom : ARENA.y) : hy;
+      this.emitMod('WALL_BEAM', warp ? 'PORTAL BEAM!' : 'BEAM!', hx, hy);
+      this.fireBeam(startX, hy, endX, endY, '#D99B26', 9, 'WALL_BEAM');
     }
 
     // BANK_PULSE charge
@@ -1856,22 +2467,30 @@ export class VectorSim {
       this.emitMod('BANK_PULSE', `PULSE +${p.bankPulseCharge}`, hx, hy);
     }
 
-    // BUMPER_WAKE spawns temp bumper on 1st wall bounce
-    if (this.has('BUMPER_WAKE') && !warp && !p.bumperWakeUsed) {
-      p.bumperWakeUsed = true;
-      const bx = clamp(p.x, ARENA.x + 36, ARENA.right - 36);
-      const by = clamp(p.y, ARENA.y + 36, ARENA.bottom - 36);
-      if (this.clearOfGeometry(bx, by, 14, 6) && this.obstacles.length < 11) {
-        const obs = this.makeObstacle('bumper', bx, by, 14, true, 2);
-        this.obstacles.push(obs);
-        this.spawnedTempBumperId = obs.id;
-        this.tempBumperGrace = 0.22;
-        this.emitMod('BUMPER_WAKE', 'BUMPER!', bx, by);
+    // BUMPER_WAKE spawns temp bumper on 1st valid wall bounce (lasts 2 full future turns!)
+    if (this.has('BUMPER_WAKE') && !warp && !p.bumperWakeUsed && this.obstacles.length < 11) {
+      const candidates = [
+        { x: p.x, y: p.y },
+        { x: p.x + nx * 18, y: p.y + ny * 18 },
+        { x: p.x + nx * 32, y: p.y + ny * 32 },
+      ];
+      for (const c of candidates) {
+        const bx = clamp(c.x, ARENA.x + 36, ARENA.right - 36);
+        const by = clamp(c.y, ARENA.y + 36, ARENA.bottom - 36);
+        if (this.clearOfGeometry(bx, by, 14, 6)) {
+          p.bumperWakeUsed = true;
+          const obs = this.makeObstacle('bumper', bx, by, 14, true, 3);
+          this.obstacles.push(obs);
+          this.spawnedTempBumperId = obs.id;
+          this.tempBumperGrace = 0.24;
+          this.emitMod('BUMPER_WAKE', 'BUMPER!', bx, by);
+          break;
+        }
       }
     }
 
     // RICOCHET_ECHO every 3rd bounce
-    this.tryRicochetEcho(hx, hy);
+    this.tryRicochetEcho(hx, hy, p.bounces, 3);
   }
 
   private onPlayerBumperBounce(hx: number, hy: number, nx: number, ny: number, isBumper: boolean, isShield: boolean): void {
@@ -1883,51 +2502,80 @@ export class VectorSim {
     const pinball = isBumper && this.has('PINBALL_COIL');
     if (pinball) {
       const spd = Math.hypot(p.vx, p.vy);
-      const boosted = Math.min(MAX_SPEED, Math.max(spd * 1.16, 440));
+      const boosted = Math.min(MAX_SPEED, Math.max(spd * 1.1, 440));
       if (spd > 1e-3) {
         p.vx = (p.vx / spd) * boosted;
         p.vy = (p.vy / spd) * boosted;
       }
-      this.emit({ type: 'shockwave', x: hx, y: hy, r: 58, color: '#E5A93B', label: 'COIL!' });
+      this.emit({ type: 'shockwave', x: hx, y: hy, r: 62, color: '#E5A93B' });
       this.emitMod('PINBALL_COIL', 'COIL!', hx, hy);
       for (const e of this.enemies) {
         if (!e.alive) continue;
-        if (dist(hx, hy, e.x, e.y) <= e.r + 58) {
+        if (dist(hx, hy, e.x, e.y) <= e.r + 62) {
           this.damageEnemy(e, 1, 'PINBALL_COIL', 0, 0);
         }
       }
     }
 
-    if (isBumper && this.has('BANK_PULSE') && p.bankPulseCharge < 3) {
+    // Charge BANK_PULSE on all obstacle bounces (bumpers & pillars)
+    if (this.has('BANK_PULSE') && p.bankPulseCharge < 3) {
       p.bankPulseCharge++;
       this.emitMod('BANK_PULSE', `PULSE +${p.bankPulseCharge}`, hx, hy);
     }
 
     this.emit({ type: 'bumper_hit', x: hx, y: hy, pinball, shield: isShield });
-    this.trySplitterOrbs(p.x, p.y, nx, ny);
-    this.tryRicochetEcho(hx, hy);
+    this.trySplitterOrbs(p.x, p.y, p.vx, p.vy, nx, ny, 2);
+    this.tryRicochetEcho(hx, hy, p.bounces, 3);
   }
 
-  private trySplitterOrbs(x: number, y: number, _nx: number, _ny: number): void {
-    if (!this.has('SPLITTER_ORBS') || this.player.splitDone) return;
-    this.player.splitDone = true;
-    const v = normalize(this.player.vx, this.player.vy);
-    const perpAngles = [Math.atan2(v.x, -v.y), Math.atan2(-v.x, v.y)];
+  private trySplitterOrbs(
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    nx: number,
+    ny: number,
+    count: number,
+    fromOrb?: VectorOrb
+  ): void {
+    if (!this.has('SPLITTER_ORBS')) return;
+    if (fromOrb) {
+      if (fromOrb.splitDone) return;
+      fromOrb.splitDone = true;
+    } else {
+      if (this.player.splitDone) return;
+      this.player.splitDone = true;
+    }
+    const v = normalize(vx, vy);
+    const angles = count === 1 ? [Math.atan2(v.x, -v.y)] : [Math.atan2(v.x, -v.y), Math.atan2(-v.x, v.y)];
     let spawned = 0;
-    for (const a of perpAngles) {
+    for (const a of angles) {
       if (this.turnOrbsSpawned >= MAX_SECONDARY_ORBS) break;
+      let ox = Math.cos(a);
+      let oy = Math.sin(a);
+      // Bias inward so mini-orbs don't immediately slam back into the rail
+      const dot = ox * nx + oy * ny;
+      if (dot < -0.35 && Math.hypot(nx, ny) > 0.5) {
+        ox += nx * 0.9;
+        oy += ny * 0.9;
+        const rn = normalize(ox, oy);
+        ox = rn.x;
+        oy = rn.y;
+      }
       this.orbs.push({
         id: this.nextId++,
         kind: 'mini',
-        x: clamp(x + Math.cos(a) * 14, ARENA.x + 12, ARENA.right - 12),
-        y: clamp(y + Math.sin(a) * 14, ARENA.y + 12, ARENA.bottom - 12),
-        vx: Math.cos(a) * 410,
-        vy: Math.sin(a) * 410,
+        x: clamp(x + ox * 14, ARENA.x + 12, ARENA.right - 12),
+        y: clamp(y + oy * 14, ARENA.y + 12, ARENA.bottom - 12),
+        vx: ox * 425,
+        vy: oy * 425,
         r: MINI_ORB_R,
         life: 2.2,
         bounces: 0,
+        portalWarps: 0,
         distSinceEmber: 0,
         wallBeams: 0,
+        splitDone: true,
       });
       this.turnOrbsSpawned++;
       spawned++;
@@ -1935,9 +2583,9 @@ export class VectorSim {
     if (spawned > 0) this.emitMod('SPLITTER_ORBS', 'SPLIT!', x, y);
   }
 
-  private tryRicochetEcho(bx: number, by: number): void {
+  private tryRicochetEcho(bx: number, by: number, bounceCount: number, every: number): void {
     if (!this.has('RICOCHET_ECHO')) return;
-    if (this.player.bounces <= 0 || this.player.bounces % 3 !== 0) return;
+    if (bounceCount <= 0 || bounceCount % every !== 0) return;
     if (this.turnOrbsSpawned >= MAX_SECONDARY_ORBS) return;
     const alive = this.livingEnemies();
     const target = alive.reduce<VectorEnemy | null>((best, e) => {
@@ -1950,16 +2598,18 @@ export class VectorSim {
       kind: 'chime',
       x: clamp(bx + dir.x * 12, ARENA.x + 12, ARENA.right - 12),
       y: clamp(by + dir.y * 12, ARENA.y + 12, ARENA.bottom - 12),
-      vx: dir.x * 410,
-      vy: dir.y * 410,
+      vx: dir.x * 430,
+      vy: dir.y * 430,
       r: MINI_ORB_R,
-      life: 2.2,
+      life: 2.4,
       bounces: 0,
+      portalWarps: 0,
       distSinceEmber: 0,
       wallBeams: 0,
+      splitDone: true,
     });
     this.turnOrbsSpawned++;
-    this.emitMod('RICOCHET_ECHO', 'ECHO!', bx, by);
+    this.emitMod('RICOCHET_ECHO', 'CHIME!', bx, by);
   }
 
   private resolvePlayerEnemy(e: VectorEnemy): void {
@@ -1972,7 +2622,7 @@ export class VectorSim {
 
     const nx = dx / d;
     const ny = dy / d;
-    const phaseSlice = this.has('PHASE_BANK') && p.wallBounces >= 1;
+    const phaseSlice = this.has('PHASE_BANK') && p.bounces >= 1;
 
     if (!phaseSlice) {
       const ov = minD - d;
@@ -1987,17 +2637,19 @@ export class VectorSim {
     this.pairCds.set(key, phaseSlice ? 0.18 : 0.11);
 
     const pSpd = Math.hypot(p.vx, p.vy);
-    const powerHit = pSpd >= 420;
+    const bankShot = p.bounces >= 1 && pSpd >= BANK_POWER_MIN_SPEED;
+    const powerHit = pSpd >= POWER_HIT_SPEED || bankShot;
     const dmg = powerHit ? 2 : 1;
-    const mass = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 0.95;
-    const kb = clamp(250 + pSpd * 0.52, 240, 520) * mass;
+    const mass = enemyMass(e.kind);
+    const kb = clamp(275 + pSpd * 0.56, 265, 560) * mass * (bankShot ? 1.12 : 1);
 
-    if (this.has('LINK_ARC')) e.linked = true;
-
-    this.applyEnemyKnock(e, nx * kb, ny * kb);
-    this.damageEnemy(e, dmg, 'striker', 0, 0, powerHit, Math.atan2(ny, nx));
-
+    // Apply player velocity change BEFORE damageEnemy() so SECOND_WIND boosts post-bounce speed!
     if (phaseSlice) {
+      const boosted = Math.min(MAX_SPEED, pSpd * 1.1);
+      if (pSpd > 1e-3) {
+        p.vx = (p.vx / pSpd) * boosted;
+        p.vy = (p.vy / pSpd) * boosted;
+      }
       this.emitMod('PHASE_BANK', 'PHASE!', e.x, e.y);
     } else {
       const vn = p.vx * nx + p.vy * ny;
@@ -2010,8 +2662,11 @@ export class VectorSim {
       }
     }
 
+    this.applyEnemyKnock(e, nx * kb, ny * kb);
+    this.damageEnemy(e, dmg, 'striker', 0, 0, powerHit, Math.atan2(ny, nx), bankShot);
+
     // SPLITTER_ORBS also triggers on 1st enemy hit
-    this.trySplitterOrbs(e.x, e.y, nx, ny);
+    this.trySplitterOrbs(e.x, e.y, p.vx, p.vy, -nx, -ny, 2);
 
     // SNAP_TETHER zaps nearest other foe
     if (this.has('SNAP_TETHER') && p.tetherCd <= 0) {
@@ -2019,21 +2674,27 @@ export class VectorSim {
       this.triggerSnapTether(e);
     }
 
-    // BANK_PULSE discharge
+    // BANK_PULSE discharge (never kicks primary target upward via normalize(0,0)!)
     if (this.has('BANK_PULSE') && p.bankPulseCharge > 0) {
       const ch = p.bankPulseCharge;
       p.bankPulseCharge = 0;
-      const rad = 66 + ch * 22;
-      this.emit({ type: 'shockwave', x: e.x, y: e.y, r: rad, color: '#D95D39', label: `PULSE ×${ch}` });
+      const rad = 70 + ch * 24;
+      const pulseDmg = ch >= 3 ? 2 : 1;
+      this.emit({ type: 'shockwave', x: e.x, y: e.y, r: rad, color: '#D95D39' });
       this.emitMod('BANK_PULSE', `PULSE ×${ch}`, e.x, e.y);
+      if (e.alive) {
+        const em = enemyMass(e.kind);
+        this.applyEnemyKnock(e, nx * (90 + ch * 25) * em, ny * (90 + ch * 25) * em);
+        this.damageEnemy(e, pulseDmg, 'BANK_PULSE', 0, 0);
+      }
       for (const other of this.enemies) {
-        if (!other.alive) continue;
+        if (!other.alive || other.id === e.id) continue;
         const od = dist(e.x, e.y, other.x, other.y);
         if (od <= rad + other.r) {
           const on = normalize(other.x - e.x, other.y - e.y);
-          const m = other.kind === 'boss' ? 0.25 : other.kind === 'block' ? 0.55 : 1;
-          this.applyEnemyKnock(other, on.x * (210 + ch * 65) * m, on.y * (210 + ch * 65) * m);
-          this.damageEnemy(other, 1, 'BANK_PULSE', 0, 0);
+          const m = enemyMass(other.kind);
+          this.applyEnemyKnock(other, on.x * (220 + ch * 65) * m, on.y * (220 + ch * 65) * m);
+          this.damageEnemy(other, pulseDmg, 'BANK_PULSE', 0, 0);
         }
       }
     }
@@ -2053,6 +2714,11 @@ export class VectorSim {
     if (best) {
       this.emit({ type: 'tether', x1: source.x, y1: source.y, x2: best.x, y2: best.y, color: '#366899' });
       this.emitMod('SNAP_TETHER', 'ZAP!', best.x, best.y);
+      const tug = normalize(source.x - best.x, source.y - best.y);
+      const m = enemyMass(best.kind);
+      best.vx += tug.x * 110 * m;
+      best.vy += tug.y * 110 * m;
+      if (this.has('LINK_ARC')) best.linked = true;
       this.damageEnemy(best, 1, 'SNAP_TETHER', 0, 0);
     }
   }
@@ -2065,10 +2731,14 @@ export class VectorSim {
       if (dist(sat.x, sat.y, e.x, e.y) < sat.r + e.r) {
         this.orbiterCds.set(e.id, 0.26);
         const n = normalize(e.x - this.player.x, e.y - this.player.y);
-        const m = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1;
-        this.applyEnemyKnock(e, n.x * 200 * m, n.y * 200 * m);
+        const m = enemyMass(e.kind);
+        this.applyEnemyKnock(e, n.x * 225 * m, n.y * 225 * m);
         this.emitMod('MOON_ORBIT', 'ORBIT!', sat.x, sat.y);
         this.damageEnemy(e, 1, 'MOON_ORBIT', 0, 0);
+        if (this.has('SNAP_TETHER') && this.player.tetherCd <= 0) {
+          this.player.tetherCd = 0.08;
+          this.triggerSnapTether(e);
+        }
       }
     }
   }
@@ -2077,39 +2747,128 @@ export class VectorSim {
     for (const orb of this.orbs) {
       if (orb.life <= 0) continue;
       orb.life -= subDt;
-      this.applyBoostLanes(orb, `orb:${orb.id}`, 850 * subDt, MAX_SPEED);
+      const isHeavyCopy = orb.kind === 'echo' || orb.kind === 'ghost';
+
+      // Homing steer for RICOCHET_ECHO chime orbs
+      if (orb.kind === 'chime') {
+        const alive = this.livingEnemies();
+        if (alive.length > 0) {
+          const target = alive.reduce((best, e) =>
+            dist(orb.x, orb.y, e.x, e.y) < dist(orb.x, orb.y, best.x, best.y) ? e : best
+          );
+          const spd = Math.hypot(orb.vx, orb.vy);
+          if (spd > 30) {
+            const curA = Math.atan2(orb.vy, orb.vx);
+            const tgtA = Math.atan2(target.y - orb.y, target.x - orb.x);
+            let diff = tgtA - curA;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            const maxTurn = 5.5 * subDt;
+            const newA = curA + clamp(diff, -maxTurn, maxTurn);
+            orb.vx = Math.cos(newA) * spd;
+            orb.vy = Math.sin(newA) * spd;
+          }
+        }
+      }
+
+      this.applyBoostLanes(orb, `orb:${orb.id}`, 900 * subDt, MAX_SPEED);
+      const prevX = orb.x;
+      const prevY = orb.y;
       orb.x += orb.vx * subDt;
       orb.y += orb.vy * subDt;
+
+      // EMBER_TRAIL synergy on Echo Puck & Ghost Twin
+      if (isHeavyCopy && this.has('EMBER_TRAIL') && Math.hypot(orb.vx, orb.vy) >= 85) {
+        orb.distSinceEmber += Math.hypot(orb.x - prevX, orb.y - prevY);
+        if (orb.distSinceEmber >= 46) {
+          orb.distSinceEmber = 0;
+          this.dropEmber(orb.x, orb.y);
+        }
+      }
 
       this.checkChimes(orb, `orb:${orb.id}`, false);
       this.checkPedestals(orb);
       this.checkGems(orb);
 
-      const drag = Math.pow(orb.kind === 'mini' || orb.kind === 'bead' ? 0.34 : dampBase, subDt);
+      const drag = Math.pow(orb.kind === 'mini' || orb.kind === 'bead' ? 0.38 : dampBase, subDt);
       orb.vx *= drag;
       orb.vy *= drag;
 
-      // Walls
-      if (orb.x - orb.r < ARENA.x) {
-        orb.x = ARENA.x + orb.r;
-        orb.vx = Math.abs(orb.vx) * 0.94;
-        orb.bounces++;
-      } else if (orb.x + orb.r > ARENA.right) {
-        orb.x = ARENA.right - orb.r;
-        orb.vx = -Math.abs(orb.vx) * 0.94;
-        orb.bounces++;
+      // Void pocket lip bounce on Echo/Ghost copies
+      if (isHeavyCopy) {
+        for (const pkt of this.pockets) {
+          if (dist(orb.x, orb.y, pkt.x, pkt.y) < pkt.r + orb.r * 0.55) {
+            const dot = orb.vx * pkt.nx + orb.vy * pkt.ny;
+            if (dot < 0) {
+              orb.vx = (orb.vx - 2 * dot * pkt.nx) * WALL_RESTITUTION;
+              orb.vy = (orb.vy - 2 * dot * pkt.ny) * WALL_RESTITUTION;
+            }
+            orb.x = pkt.x + pkt.nx * (pkt.r + orb.r * 0.65);
+            orb.y = pkt.y + pkt.ny * (pkt.r + orb.r * 0.65);
+          }
+        }
+      }
+
+      // Walls (+ WARP_WALLS & WALL_BEAM synergies on Echo/Ghost!)
+      let wallBounced = false;
+      let orbWarp = false;
+      let bnx = 0;
+      let bny = 0;
+      if (isHeavyCopy && this.has('WARP_WALLS') && orb.portalWarps < MAX_ORB_PORTAL_WARPS) {
+        if (orb.x < ARENA.x - 1) {
+          orb.x = ARENA.right - 3;
+          orb.portalWarps++;
+          wallBounced = true;
+          orbWarp = true;
+          bnx = -1;
+        } else if (orb.x > ARENA.right + 1) {
+          orb.x = ARENA.x + 3;
+          orb.portalWarps++;
+          wallBounced = true;
+          orbWarp = true;
+          bnx = 1;
+        }
+      } else {
+        if (orb.x - orb.r < ARENA.x) {
+          orb.x = ARENA.x + orb.r;
+          orb.vx = Math.abs(orb.vx) * WALL_RESTITUTION;
+          wallBounced = true;
+          bnx = 1;
+        } else if (orb.x + orb.r > ARENA.right) {
+          orb.x = ARENA.right - orb.r;
+          orb.vx = -Math.abs(orb.vx) * WALL_RESTITUTION;
+          wallBounced = true;
+          bnx = -1;
+        }
       }
       if (orb.y - orb.r < ARENA.y) {
         orb.y = ARENA.y + orb.r;
-        orb.vy = Math.abs(orb.vy) * 0.94;
-        orb.bounces++;
+        orb.vy = Math.abs(orb.vy) * WALL_RESTITUTION;
+        wallBounced = true;
+        bny = 1;
       } else if (orb.y + orb.r > ARENA.bottom) {
         orb.y = ARENA.bottom - orb.r;
-        orb.vy = -Math.abs(orb.vy) * 0.94;
-        orb.bounces++;
+        orb.vy = -Math.abs(orb.vy) * WALL_RESTITUTION;
+        wallBounced = true;
+        bny = -1;
       }
 
-      // Obstacles
+      if (wallBounced) {
+        orb.bounces++;
+        if (isHeavyCopy && this.has('WALL_BEAM') && orb.wallBeams < 2 && Math.hypot(orb.vx, orb.vy) > 90) {
+          orb.wallBeams++;
+          const startX = orbWarp ? (bnx > 0 ? ARENA.x : ARENA.right) : orb.x;
+          const endX = bnx !== 0 ? (bnx > 0 ? ARENA.right : ARENA.x) : orb.x;
+          const endY = orbWarp ? orb.y : bny !== 0 ? (bny > 0 ? ARENA.bottom : ARENA.y) : orb.y;
+          this.emitMod('WALL_BEAM', orbWarp ? 'PORTAL BEAM!' : 'BEAM!', orb.x, orb.y);
+          this.fireBeam(startX, orb.y, endX, endY, '#D99B26', 7, 'WALL_BEAM');
+        }
+        if (isHeavyCopy) {
+          this.tryRicochetEcho(orb.x, orb.y, orb.bounces, 4);
+        }
+      }
+
+      // Obstacles (+ PINBALL_COIL synergy on Echo/Ghost!)
       for (const obs of this.obstacles) {
         const dx = orb.x - obs.x;
         const dy = orb.y - obs.y;
@@ -2121,9 +2880,45 @@ export class VectorSim {
           orb.y = obs.y + ny * (orb.r + obs.r + 0.4);
           const vn = orb.vx * nx + orb.vy * ny;
           if (vn < 0) {
-            const rest = obs.kind === 'bumper' ? 1.06 : 0.92;
+            const coil = isHeavyCopy && obs.kind === 'bumper' && this.has('PINBALL_COIL');
+            const rest = obs.kind === 'bumper' ? (coil ? 1.18 : 1.06) : 0.92;
             orb.vx -= (1 + rest) * vn * nx;
             orb.vy -= (1 + rest) * vn * ny;
+            orb.bounces++;
+            if (coil) {
+              obs.pulse = 0.85;
+              this.emit({ type: 'shockwave', x: obs.x, y: obs.y, r: 46, color: '#E5A93B' });
+              this.emitMod('PINBALL_COIL', 'COIL!', obs.x, obs.y);
+              for (const e of this.enemies) {
+                if (e.alive && dist(obs.x, obs.y, e.x, e.y) <= e.r + 46) {
+                  this.damageEnemy(e, 1, 'PINBALL_COIL', 0, 0);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Boss orbiting shields block orbs too
+      for (const e of this.enemies) {
+        if (!e.alive || e.kind !== 'boss') continue;
+        for (const sh of this.getBossShieldPositions(e)) {
+          const dx = orb.x - sh.x;
+          const dy = orb.y - sh.y;
+          const d = Math.hypot(dx, dy);
+          if (d < orb.r + sh.r && d > 1e-4) {
+            const nx = dx / d;
+            const ny = dy / d;
+            orb.x = sh.x + nx * (orb.r + sh.r + 0.5);
+            orb.y = sh.y + ny * (orb.r + sh.r + 0.5);
+            const vn = orb.vx * nx + orb.vy * ny;
+            if (vn < 0) {
+              orb.vx -= 2.0 * vn * nx;
+              orb.vy -= 2.0 * vn * ny;
+              if (isHeavyCopy && Math.hypot(orb.vx, orb.vy) >= 340) {
+                this.crackBossShield(e, sh.index, sh.x, sh.y);
+              }
+            }
           }
         }
       }
@@ -2146,15 +2941,22 @@ export class VectorSim {
           const key = `o${orb.id}:${e.id}`;
           if (!this.pairCds.has(key)) {
             this.pairCds.set(key, 0.14);
-            if (this.has('LINK_ARC')) e.linked = true;
-            const m = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 0.95;
-            const kb = (orb.kind === 'echo' || orb.kind === 'ghost' ? 280 : 210) * m;
+            const orbSpd = Math.hypot(orb.vx, orb.vy);
+            const echoPower = orb.kind === 'echo' && (orbSpd >= POWER_HIT_SPEED || orb.bounces >= 1);
+            const m = enemyMass(e.kind);
+            const kb = (isHeavyCopy ? 305 : 225) * m;
             this.applyEnemyKnock(e, nx * kb, ny * kb);
-            this.damageEnemy(e, 1, orb.kind, 0, 0);
+            this.damageEnemy(e, echoPower ? 2 : 1, orb.kind, 0, 0, echoPower, Math.atan2(ny, nx));
+
             const vn = orb.vx * nx + orb.vy * ny;
             if (vn > 0) {
               orb.vx -= 1.8 * vn * nx;
               orb.vy -= 1.8 * vn * ny;
+            }
+
+            if ((isHeavyCopy || orb.kind === 'mini') && this.has('SNAP_TETHER') && this.player.tetherCd <= 0) {
+              this.player.tetherCd = 0.08;
+              this.triggerSnapTether(e);
             }
           }
         }
@@ -2162,8 +2964,24 @@ export class VectorSim {
     }
   }
 
-  private stepEnemiesPhysics(subDt: number, _dampBase: number): void {
-    const eDrag = Math.pow(this.shotTime > SOFT_DAMP_START ? 0.05 : 0.095, subDt);
+  private stepEnemiesPhysics(subDt: number): void {
+    const eDrag = Math.pow(this.shotTime > SOFT_DAMP_START ? 0.06 : ENEMY_DRAG_BASE, subDt);
+
+    // Continuous GRAVITY_SINK pull (now works in shot, boomerang, AND rest_settle!)
+    if (this.gravityWells.length > 0) {
+      for (const w of this.gravityWells) {
+        for (const e of this.enemies) {
+          if (!e.alive) continue;
+          const d = dist(e.x, e.y, w.x, w.y);
+          if (d < w.r && d > 8) {
+            const n = normalize(w.x - e.x, w.y - e.y);
+            const m = enemyMass(e.kind);
+            e.vx += n.x * 290 * m * subDt;
+            e.vy += n.y * 290 * m * subDt;
+          }
+        }
+      }
+    }
 
     for (const e of this.enemies) {
       if (!e.alive) continue;
@@ -2175,6 +2993,18 @@ export class VectorSim {
       }
 
       this.applyBoostLanes(e, `e:${e.id}`, 820 * subDt, 560);
+
+      // Gentle Void Pocket lip funneling for moving non-boss enemies
+      if (e.kind !== 'boss' && spd >= 24) {
+        for (const pkt of this.pockets) {
+          const pd = dist(e.x, e.y, pkt.x, pkt.y);
+          if (pd < pkt.r + e.r + 18 && pd > 1e-3) {
+            e.vx += ((pkt.x - e.x) / pd) * 220 * subDt;
+            e.vy += ((pkt.y - e.y) / pd) * 220 * subDt;
+          }
+        }
+      }
+
       e.x += e.vx * subDt;
       e.y += e.vy * subDt;
       e.vx *= eDrag;
@@ -2183,13 +3013,14 @@ export class VectorSim {
       // Void pocket KO check (instant KO non-boss & suppresses Splitter split!)
       let fellInPocket = false;
       for (const pkt of this.pockets) {
-        if (dist(e.x, e.y, pkt.x, pkt.y) < pkt.r + 9) {
+        if (dist(e.x, e.y, pkt.x, pkt.y) < pkt.r + 11) {
           if (e.kind === 'boss') {
             e.x = pkt.x + pkt.nx * (pkt.r + e.r + 6);
             e.y = pkt.y + pkt.ny * (pkt.r + e.r + 6);
             e.vx = pkt.nx * 240;
             e.vy = pkt.ny * 240;
-            this.damageEnemy(e, 2, 'void', 0, 0);
+            this.crackBossShield(e);
+            this.damageEnemy(e, 3, 'void', 0, 0);
           } else {
             this.damageEnemy(e, 999, 'void', 0, 0);
           }
@@ -2199,36 +3030,48 @@ export class VectorSim {
       }
       if (fellInPocket || !e.alive) continue;
 
-      // Outer walls (baseline slam dmg on fast knocked foes + SPIKE_WALLS bonus & stun!)
+      // Outer walls (baseline slam dmg on knocked foes + SPIKE_WALLS bonus, immediate stun & boss shield crack!)
       let wallHit = false;
       if (e.x - e.r < ARENA.x) {
         e.x = ARENA.x + e.r;
-        e.vx = Math.abs(e.vx) * 0.78;
+        e.vx = Math.abs(e.vx) * 0.8;
         wallHit = true;
       } else if (e.x + e.r > ARENA.right) {
         e.x = ARENA.right - e.r;
-        e.vx = -Math.abs(e.vx) * 0.78;
+        e.vx = -Math.abs(e.vx) * 0.8;
         wallHit = true;
       }
       if (e.y - e.r < ARENA.y) {
         e.y = ARENA.y + e.r;
-        e.vy = Math.abs(e.vy) * 0.78;
+        e.vy = Math.abs(e.vy) * 0.8;
         wallHit = true;
       } else if (e.y + e.r > ARENA.bottom) {
         e.y = ARENA.bottom - e.r;
-        e.vy = -Math.abs(e.vy) * 0.78;
+        e.vy = -Math.abs(e.vy) * 0.8;
         wallHit = true;
       }
 
-      if (wallHit && spd >= 170 && e.wallSlamCd <= 0) {
+      const spike = this.has('SPIKE_WALLS');
+      const slamThresh = spike
+        ? e.kind === 'boss'
+          ? BOSS_SPIKE_SLAM_SPEED
+          : SPIKE_WALL_SLAM_SPEED
+        : WALL_SLAM_SPEED;
+      if (wallHit && spd >= slamThresh && e.wallSlamCd <= 0) {
         e.wallSlamCd = 0.22;
-        const spike = this.has('SPIKE_WALLS');
         this.damageEnemy(e, spike ? 2 : 1, spike ? 'SPIKE_WALLS' : 'wall_slam', 0, 0);
-        if (spike && e.alive) {
-          e.stunned = true;
-          e.vx *= 1.25;
-          e.vy *= 1.25;
-          this.emitMod('SPIKE_WALLS', 'STUN!', e.x, e.y);
+        if (spike) {
+          if (e.alive && e.kind === 'boss') {
+            this.crackBossShield(e);
+            this.emitMod('SPIKE_WALLS', 'SPIKE!', e.x, e.y);
+          } else if (e.alive) {
+            e.stunned = true;
+            e.vx *= 1.25;
+            e.vy *= 1.25;
+            this.emitMod('SPIKE_WALLS', 'STUN!', e.x, e.y);
+          } else {
+            this.emitMod('SPIKE_WALLS', 'SPIKE!', e.x, e.y);
+          }
         }
       }
 
@@ -2248,9 +3091,27 @@ export class VectorSim {
             e.vx -= (1 + rest) * vn * nx;
             e.vy -= (1 + rest) * vn * ny;
             obs.pulse = 0.85;
-            if (obs.kind === 'bumper' && spd >= 110 && e.wallSlamCd <= 0) {
+            if (obs.kind === 'bumper' && spd >= 95 && e.wallSlamCd <= 0) {
               e.wallSlamCd = 0.18;
               this.damageEnemy(e, 1, 'bumper', 0, 0);
+            }
+          }
+        }
+      }
+
+      // Knocked non-boss enemies slamming into intact Boss shields crack them!
+      if (e.kind !== 'boss' && spd >= 110) {
+        for (const boss of this.enemies) {
+          if (!boss.alive || boss.kind !== 'boss') continue;
+          for (const sh of this.getBossShieldPositions(boss)) {
+            if (dist(e.x, e.y, sh.x, sh.y) < e.r + sh.r) {
+              const n = normalize(e.x - sh.x, e.y - sh.y);
+              e.x = sh.x + n.x * (e.r + sh.r + 1);
+              e.y = sh.y + n.y * (e.r + sh.r + 1);
+              e.vx = n.x * 160;
+              e.vy = n.y * 160;
+              this.crackBossShield(boss, sh.index, sh.x, sh.y);
+              break;
             }
           }
         }
@@ -2294,7 +3155,7 @@ export class VectorSim {
         b.y += ny * ov * 0.5;
 
         const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
-        if (rel >= 75) {
+        if (rel >= 60) {
           const key = `ee:${Math.min(a.id, b.id)}:${Math.max(a.id, b.id)}`;
           if (!this.pairCds.has(key)) {
             this.pairCds.set(key, 0.2);
@@ -2306,24 +3167,30 @@ export class VectorSim {
 
             const p = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
             if (p > 0) {
-              a.vx -= p * 0.85 * nx;
-              a.vy -= p * 0.85 * ny;
-              b.vx += p * 0.85 * nx;
-              b.vy += p * 0.85 * ny;
+              a.vx -= p * 0.92 * nx;
+              a.vy -= p * 0.92 * ny;
+              b.vx += p * 0.92 * nx;
+              b.vy += p * 0.92 * ny;
             }
 
             const dominoDmg = fuse ? 2 : 1;
-            this.damageEnemy(a, dominoDmg, fuse ? 'DOMINO_FUSE' : 'domino', 0, 0);
-            this.damageEnemy(b, dominoDmg, fuse ? 'DOMINO_FUSE' : 'domino', 0, 0);
+            const aBonus = a.kind === 'boss' ? 1 : 0;
+            const bBonus = b.kind === 'boss' ? 1 : 0;
+            this.damageEnemy(a, dominoDmg + aBonus, fuse ? 'DOMINO_FUSE' : 'domino', 0, 0);
+            this.damageEnemy(b, dominoDmg + bBonus, fuse ? 'DOMINO_FUSE' : 'domino', 0, 0);
 
             if (fuse) {
-              this.emitMod('DOMINO_FUSE', 'DOMINO!', mx, my);
-              this.emit({ type: 'shockwave', x: mx, y: my, r: 84, color: '#D95D39', label: 'FUSE!' });
+              this.emitMod('DOMINO_FUSE', 'FUSE!', mx, my);
+              this.emit({ type: 'shockwave', x: mx, y: my, r: 84, color: '#D95D39' });
               for (const c of this.enemies) {
                 if (!c.alive || c.id === a.id || c.id === b.id) continue;
                 if (dist(c.x, c.y, mx, my) <= 84 + c.r) {
                   this.damageEnemy(c, 1, 'DOMINO_FUSE', 0, 0);
                 }
+              }
+              if (this.has('SNAP_TETHER') && this.player.tetherCd <= 0) {
+                this.player.tetherCd = 0.08;
+                this.triggerSnapTether(a.alive ? a : b);
               }
             }
           }
@@ -2343,7 +3210,9 @@ export class VectorSim {
         this.stats.chimePings++;
         const spd = Math.hypot(body.vx, body.vy);
         if (spd > 20 && spd < MAX_SPEED) {
-          const boost = Math.min(MAX_SPEED, spd * (isPlayer ? 1.12 : 1.08));
+          const boost = isPlayer
+            ? Math.min(MAX_SPEED, Math.max(spd * 1.24, 380))
+            : Math.min(MAX_SPEED, spd * 1.12);
           body.vx = (body.vx / spd) * boost;
           body.vy = (body.vy / spd) * boost;
         }
@@ -2376,11 +3245,19 @@ export class VectorSim {
         this.emit({ type: 'shockwave', x: g.x, y: g.y, r: 74, color: '#E5A93B' });
         for (const e of this.enemies) {
           if (!e.alive) continue;
+          if (e.kind === 'boss') {
+            for (const sh of this.getBossShieldPositions(e)) {
+              if (dist(g.x, g.y, sh.x, sh.y) <= sh.r + 74) {
+                this.crackBossShield(e, sh.index, sh.x, sh.y);
+                break;
+              }
+            }
+          }
           const d = dist(g.x, g.y, e.x, e.y);
           if (d <= e.r + 74) {
             const n = normalize(e.x - g.x, e.y - g.y);
-            const m = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1;
-            this.applyEnemyKnock(e, n.x * 230 * m, n.y * 230 * m);
+            const m = enemyMass(e.kind);
+            this.applyEnemyKnock(e, n.x * 265 * m, n.y * 265 * m);
             this.damageEnemy(e, 1, 'gem', 0, 0);
           }
         }
@@ -2418,9 +3295,9 @@ export class VectorSim {
         if (!other.alive || other.id === e.id || !other.linked) continue;
         const n = normalize(e.x - other.x, e.y - other.y);
         if (n.d > 4) {
-          const m = other.kind === 'boss' ? 0.25 : other.kind === 'block' ? 0.55 : 0.9;
-          other.vx += n.x * 165 * m;
-          other.vy += n.y * 165 * m;
+          const m = enemyMass(other.kind);
+          other.vx += n.x * 205 * m;
+          other.vy += n.y * 205 * m;
           this.pushWakeLine(e.x, e.y, other.x, other.y, '#366899', 0.28);
           triggered = true;
         }
@@ -2451,7 +3328,8 @@ export class VectorSim {
     knockX: number,
     knockY: number,
     powerHit = false,
-    angle = 0
+    angle = 0,
+    bankShot = false
   ): void {
     if (!e.alive || e.hp <= 0 || dmg <= 0) return;
     e.hp = Math.max(0, e.hp - dmg);
@@ -2461,6 +3339,11 @@ export class VectorSim {
     e.squash = 0.3;
     e.squashAngle = angle;
     this.turnChain++;
+
+    // LINK_ARC now links foes hit by ANY damage source!
+    if (this.has('LINK_ARC') && e.hp > 0) {
+      e.linked = true;
+    }
 
     if (e.hp <= 0) {
       e.alive = false;
@@ -2473,11 +3356,11 @@ export class VectorSim {
 
       // Splitter spawns 2 mini-steppers ONLY if NOT void-KO'd
       if (e.kind === 'splitter' && !e.isMini && !isVoid) {
-        const perp = normalize(-this.player.vy || 1, this.player.vx || 0);
+        const hasV = Math.hypot(this.player.vx, this.player.vy) > 1;
+        const perp = hasV ? normalize(-this.player.vy, this.player.vx) : { x: 1, y: 0, d: 1 };
         for (const sign of [-1, 1]) {
-          const mx = clamp(e.x + perp.x * 16 * sign, ARENA.x + 20, ARENA.right - 20);
-          const my = clamp(e.y + perp.y * 16 * sign, ARENA.y + 20, ARENA.bottom - 20);
-          this.pendingMinis.push({ x: mx, y: my, vx: perp.x * 130 * sign, vy: perp.y * 130 * sign });
+          const spot = this.findClearSpot(e.x + perp.x * 18 * sign, e.y + perp.y * 18 * sign, 10, 10);
+          this.pendingMinis.push({ x: spot.x, y: spot.y, vx: perp.x * 145 * sign, vy: perp.y * 145 * sign });
         }
       }
 
@@ -2493,13 +3376,15 @@ export class VectorSim {
             kind: 'bead',
             x: clamp(e.x + Math.cos(a) * 14, ARENA.x + 12, ARENA.right - 12),
             y: clamp(e.y + Math.sin(a) * 14, ARENA.y + 12, ARENA.bottom - 12),
-            vx: Math.cos(a) * 410,
-            vy: Math.sin(a) * 410,
+            vx: Math.cos(a) * 380,
+            vy: Math.sin(a) * 380,
             r: 6,
-            life: 2.0,
+            life: 1.6,
             bounces: 0,
+            portalWarps: 0,
             distSinceEmber: 0,
             wallBeams: 0,
+            splitDone: true,
           });
           this.turnOrbsSpawned++;
           spawned++;
@@ -2507,16 +3392,16 @@ export class VectorSim {
         if (spawned > 0) this.emitMod('PINATA_SPLIT', 'BURST!', e.x, e.y);
       }
 
-      // GRAVITY_SINK leaves a 1-turn gravity well pulling neighbors inward
+      // GRAVITY_SINK leaves a gravity well persisting through the entire next turn (ttl: 2!)
       if (this.has('GRAVITY_SINK')) {
-        this.gravityWells.push({ id: this.nextId++, x: e.x, y: e.y, r: 112, ttl: 1 });
+        this.gravityWells.push({ id: this.nextId++, x: e.x, y: e.y, r: 118, ttl: 2 });
         this.emitMod('GRAVITY_SINK', 'SINK!', e.x, e.y);
         for (const other of this.enemies) {
           if (!other.alive || other.id === e.id) continue;
           const n = normalize(e.x - other.x, e.y - other.y);
-          if (n.d < 125 && n.d > 6) {
-            const m = other.kind === 'boss' ? 0.25 : other.kind === 'block' ? 0.55 : 1;
-            const pull = 225 * (1 - n.d / 135) * m;
+          if (n.d < 130 && n.d > 6) {
+            const m = enemyMass(other.kind);
+            const pull = 245 * (1 - n.d / 140) * m;
             other.vx += n.x * pull;
             other.vy += n.y * pull;
             this.pushWakeLine(other.x, other.y, e.x, e.y, '#895B87', 0.3);
@@ -2524,14 +3409,29 @@ export class VectorSim {
         }
       }
 
-      // SECOND_WIND refreshes striker speed once per turn
+      // SECOND_WIND refreshes striker speed once per turn (post-bounce!)
       if (this.has('SECOND_WIND') && !this.player.secondWindUsed && this.phase === 'shot') {
         const ps = Math.hypot(this.player.vx, this.player.vy);
-        if (ps > 5) {
+        if (ps > 18) {
           const n = normalize(this.player.vx, this.player.vy);
-          const spd = Math.max(ps, 480);
+          const spd = Math.min(MAX_SPEED, Math.max(ps * 1.35, 520));
           this.player.vx = n.x * spd;
           this.player.vy = n.y * spd;
+          this.player.secondWindUsed = true;
+          this.emitMod('SECOND_WIND', 'WIND!', this.player.x, this.player.y);
+        } else {
+          const nearest = this.livingEnemies().reduce<VectorEnemy | null>((best, foe) => {
+            if (!best) return foe;
+            return dist(this.player.x, this.player.y, foe.x, foe.y) <
+              dist(this.player.x, this.player.y, best.x, best.y)
+              ? foe
+              : best;
+          }, null);
+          const dir = nearest
+            ? normalize(nearest.x - this.player.x, nearest.y - this.player.y)
+            : normalize(this.startPos.x - this.player.x, this.startPos.y - this.player.y);
+          this.player.vx = dir.x * 460;
+          this.player.vy = dir.y * 460;
           this.player.secondWindUsed = true;
           this.emitMod('SECOND_WIND', 'WIND!', this.player.x, this.player.y);
         }
@@ -2545,6 +3445,7 @@ export class VectorSim {
         kind: e.kind,
         dmg,
         powerHit,
+        bankShot,
         combo: this.turnChain,
         angle,
       });
@@ -2554,7 +3455,8 @@ export class VectorSim {
   private flushPendingMinis(): void {
     while (this.pendingMinis.length > 0) {
       const m = this.pendingMinis.shift()!;
-      const mini = this.createEnemy('stepper', m.x, m.y, 1, true);
+      const spot = this.findClearSpot(m.x, m.y, 10, 10);
+      const mini = this.createEnemy('stepper', spot.x, spot.y, 1, true);
       mini.vx = m.vx;
       mini.vy = m.vy;
       mini.squash = 0.35;
@@ -2563,8 +3465,8 @@ export class VectorSim {
   }
 
   private beginPostShot(): void {
-    // CUSHION_GUARD: ending a shot after 2+ wall bounces grants 1 temp Guard (max 2/stage)
-    if (this.has('CUSHION_GUARD') && this.player.wallBounces >= 2 && this.tempShields < 1 && this.stageCushionProcs < 2) {
+    // CUSHION_GUARD: ending a shot after 2+ wall or obstacle bounces grants +1 temp Guard (up to 1, max 2/stage)
+    if (this.has('CUSHION_GUARD') && this.player.bounces >= 2 && this.tempShields < 1 && this.stageCushionProcs < 2) {
       this.tempShields = Math.min(1, this.tempShields + 1);
       this.stageCushionProcs++;
       this.emit({ type: 'guard_gain', x: this.player.x, y: this.player.y });
@@ -2585,6 +3487,8 @@ export class VectorSim {
           y: clamp(this.player.y + rn.y * reel, ARENA.y + this.player.r + 6, ARENA.bottom - this.player.r - 6),
         };
         this.boomTimer = 0;
+        this.distSinceBoomEmber = 0;
+        this.lastBoomPos = { x: this.player.x, y: this.player.y };
         this.boomSwept.clear();
         this.phase = 'boomerang';
         this.emitMod('BOOMERANG_REST', 'REEL!', this.player.x, this.player.y);
@@ -2613,18 +3517,36 @@ export class VectorSim {
         ny = obs.y + ((ny - obs.y) / od) * (this.player.r + obs.r + 2);
       }
     }
+
+    const moveDx = nx - this.lastBoomPos.x;
+    const moveDy = ny - this.lastBoomPos.y;
+    const moveD = Math.hypot(moveDx, moveDy);
     this.player.x = nx;
     this.player.y = ny;
+
+    if (this.has('EMBER_TRAIL')) {
+      this.distSinceBoomEmber += moveD;
+      if (this.distSinceBoomEmber >= 38) {
+        this.distSinceBoomEmber = 0;
+        this.dropEmber(nx, ny);
+      }
+    }
+    if (dt > 0) {
+      this.applyDraftingWake(nx, ny, moveDx / dt, moveDy / dt, dt);
+    }
+    this.lastBoomPos = { x: nx, y: ny };
+
     this.checkChimes(this.player, 'boom', true);
     this.checkPedestals(this.player);
     this.checkGems(this.player);
+    this.stepMoonOrbit();
 
     for (const e of this.enemies) {
       if (!e.alive || this.boomSwept.has(e.id)) continue;
       if (dist(e.x, e.y, nx, ny) <= 58 + e.r) {
         this.boomSwept.add(e.id);
-        const m = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1;
-        this.applyEnemyKnock(e, rn.x * 235 * m, rn.y * 235 * m);
+        const m = enemyMass(e.kind);
+        this.applyEnemyKnock(e, rn.x * 245 * m, rn.y * 245 * m);
         this.damageEnemy(e, 1, 'BOOMERANG_REST', 0, 0);
       }
     }
@@ -2635,19 +3557,40 @@ export class VectorSim {
     }
   }
 
+  private triggerRepulsorHalo(isSlamNova: boolean): boolean {
+    const px = this.player.x;
+    const py = this.player.y;
+    const rad = isSlamNova ? 145 : 130;
+    const dmgRad = isSlamNova ? 85 : 70;
+    const nearby = this.enemies.filter((e) => e.alive && dist(e.x, e.y, px, py) <= rad + e.r);
+    if (nearby.length === 0) return false;
+    this.emit({ type: 'shockwave', x: px, y: py, r: rad, color: '#D99B26' });
+    this.emitMod('REPULSOR_HALO', isSlamNova ? 'SLAM NOVA!' : 'BLAST!', px, py);
+    for (const e of nearby) {
+      const n = normalize(e.x - px, e.y - py);
+      const m = enemyMass(e.kind);
+      this.applyEnemyKnock(e, n.x * (isSlamNova ? 420 : 380) * m, n.y * (isSlamNova ? 420 : 380) * m);
+      if (n.d <= dmgRad + e.r) {
+        this.damageEnemy(e, 1, 'REPULSOR_HALO', 0, 0);
+      }
+    }
+    return true;
+  }
+
   private triggerRestEffects(): void {
     const px = this.player.x;
     const py = this.player.y;
     let triggeredAny = false;
+    let magPulled = false;
 
     if (this.has('MAGNETIC_REST')) {
       let pulled = 0;
       for (const e of this.enemies) {
         if (!e.alive) continue;
         const n = normalize(px - e.x, py - e.y);
-        if (n.d <= 160 && n.d > this.player.r + e.r + 4) {
-          const m = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1;
-          const force = Math.min(315, 150 + (160 - n.d)) * m;
+        if (n.d <= 165 && n.d > this.player.r + e.r + 18) {
+          const m = enemyMass(e.kind);
+          const force = Math.min(290, 145 + (165 - n.d) * 0.9) * m;
           this.applyEnemyKnock(e, n.x * force, n.y * force);
           this.pushWakeLine(e.x, e.y, px, py, '#D99B26', 0.3);
           pulled++;
@@ -2655,32 +3598,28 @@ export class VectorSim {
       }
       if (pulled > 0) {
         this.emitMod('MAGNETIC_REST', 'PULL!', px, py);
-        this.emit({ type: 'shockwave', x: px, y: py, r: 160, color: '#D99B26' });
+        this.emit({ type: 'shockwave', x: px, y: py, r: 165, color: '#D99B26' });
         triggeredAny = true;
+        magPulled = true;
       }
     }
 
-    // REPULSOR_HALO fusion: 365 blast + point-blank 1 dmg pop (within 70px)
+    // 2-beat Pull → Blast Slam-Nova synergy when owning both MAGNETIC_REST & REPULSOR_HALO!
     if (this.has('REPULSOR_HALO')) {
-      const nearby = this.enemies.filter((e) => e.alive && dist(e.x, e.y, px, py) <= 130 + e.r);
-      if (nearby.length > 0) {
-        this.emit({ type: 'shockwave', x: px, y: py, r: 130, color: '#D99B26', label: 'HALO!' });
-        this.emitMod('REPULSOR_HALO', 'BLAST!', px, py);
-        for (const e of nearby) {
-          const n = normalize(e.x - px, e.y - py);
-          const m = e.kind === 'boss' ? 0.25 : e.kind === 'block' ? 0.55 : 1;
-          this.applyEnemyKnock(e, n.x * 365 * m, n.y * 365 * m);
-          if (n.d <= 70 + e.r) {
-            this.damageEnemy(e, 1, 'REPULSOR_HALO', 0, 0);
-          }
-        }
+      if (magPulled) {
+        this.pendingRepulsorBlast = true;
+      } else if (this.triggerRepulsorHalo(false)) {
         triggeredAny = true;
       }
     }
 
     this.flushPendingMinis();
 
-    if (triggeredAny || this.enemies.some((e) => e.alive && Math.hypot(e.vx, e.vy) >= 18)) {
+    if (
+      triggeredAny ||
+      this.orbs.length > 0 ||
+      this.enemies.some((e) => e.alive && Math.hypot(e.vx, e.vy) >= 18)
+    ) {
       this.restTimer = 0;
       this.phase = 'rest_settle';
     } else {
@@ -2691,38 +3630,58 @@ export class VectorSim {
   private stepRestSettle(dt: number): void {
     this.restTimer += dt;
     const subDt = dt / SUBSTEPS;
+
+    // Beat 2 of MAGNETIC_REST + REPULSOR_HALO Slam-Nova!
+    if (this.pendingRepulsorBlast && this.restTimer >= 0.3) {
+      this.pendingRepulsorBlast = false;
+      if (this.triggerRepulsorHalo(true)) {
+        this.restTimer = 0.05;
+      }
+    }
+
     for (let s = 0; s < SUBSTEPS; s++) {
       this.tickCooldowns(subDt);
-      this.stepEnemiesPhysics(subDt, 0.09);
+      this.stepOrbsPhysics(subDt, PLAYER_DRAG_BASE);
+      this.stepMoonOrbit();
+      this.stepEnemiesPhysics(subDt);
       this.resolveEnemyVsEnemy();
       this.flushPendingMinis();
 
-      // Keep knocked enemies from overlapping resting player
+      // Keep knocked/pulled enemies safely outside enemy contact range (e.r + p.r + 8)
       for (const e of this.enemies) {
         if (!e.alive) continue;
         const d = dist(e.x, e.y, this.player.x, this.player.y);
-        if (d < e.r + this.player.r && d > 1e-4) {
+        const safeD = e.r + this.player.r + 15;
+        if (d < safeD && d > 1e-4) {
           const nx = (e.x - this.player.x) / d;
           const ny = (e.y - this.player.y) / d;
-          e.x = this.player.x + nx * (e.r + this.player.r + 1);
-          e.y = this.player.y + ny * (e.r + this.player.r + 1);
-          e.vx *= -0.3;
-          e.vy *= -0.3;
+          e.x = clamp(this.player.x + nx * safeD, ARENA.x + e.r + 2, ARENA.right - e.r - 2);
+          e.y = clamp(this.player.y + ny * safeD, ARENA.y + e.r + 2, ARENA.bottom - e.r - 2);
+          const vn = e.vx * nx + e.vy * ny;
+          if (vn < 0) {
+            e.vx -= 1.3 * vn * nx;
+            e.vy -= 1.3 * vn * ny;
+          }
         }
       }
     }
 
+    this.orbs = this.orbs.filter((o) => o.life > 0 && Math.hypot(o.vx, o.vy) >= SETTLE_SPEED);
+
     const moving = this.enemies.some((e) => e.alive && Math.hypot(e.vx, e.vy) >= SETTLE_SPEED);
-    if (!moving || this.restTimer >= 0.9) {
+    if ((!moving && this.orbs.length === 0 && !this.pendingRepulsorBlast) || this.restTimer >= 1.45) {
       for (const e of this.enemies) {
         e.vx = 0;
         e.vy = 0;
       }
+      this.orbs = [];
+      this.pendingRepulsorBlast = false;
       this.finishTurnBeforeEnemy();
     }
   }
 
   private finishTurnBeforeEnemy(): void {
+    this.orbs = [];
     this.enemies = this.enemies.filter((e) => e.alive && e.hp > 0);
     this.embers = this.embers.filter((em) => em.alive);
     if (this.turnChain > this.stats.bestChain) {
@@ -2734,20 +3693,82 @@ export class VectorSim {
       return;
     }
 
-    // Prepare enemy turn actions
+    const overtime = Math.max(0, this.stageTurn - (OVERTIME_ESCALATE_TURN - 1));
+
+    // Recompute every enemy's actual turn action from its POST-KNOCKBACK position (fixes stale-target teleport bug!)
     this.enemyTurnTimer = 0;
     this.enemyTurnHurtDone = false;
-    this.enemyActions = this.enemies.map((e) => ({
-      enemyId: e.id,
-      startX: e.x,
-      startY: e.y,
-      targetX: e.intent?.targetX ?? e.x,
-      targetY: e.intent?.targetY ?? e.y,
-      intent: e.intent ?? { type: 'stunned', targetX: e.x, targetY: e.y, dirX: 0, dirY: 0 },
-      fired: false,
-      hitChecked: false,
-    }));
+    this.enemyActions = this.enemies.map((e) => {
+      if (e.stunned) {
+        const stunnedIntent: EnemyIntent = { type: 'stunned', targetX: e.x, targetY: e.y, dirX: 0, dirY: 0 };
+        e.intent = stunnedIntent;
+        return {
+          enemyId: e.id,
+          startX: e.x,
+          startY: e.y,
+          targetX: e.x,
+          targetY: e.y,
+          intent: stunnedIntent,
+          crashEnemyId: null,
+          fired: false,
+          hitChecked: false,
+        };
+      }
+
+      const oldIntent = e.intent ?? { type: 'stunned', targetX: e.x, targetY: e.y, dirX: 0, dirY: 0 };
+      let intent = oldIntent;
+      let targetX = oldIntent.targetX;
+      let targetY = oldIntent.targetY;
+      let crashEnemyId: number | null = null;
+
+      if (oldIntent.type === 'step') {
+        const baseStep = e.kind === 'block' ? 60 : e.kind === 'splitter' ? 84 : e.isMini ? 76 : 104;
+        const stepDist = baseStep + Math.min(125, overtime * 24);
+        const n = normalize(this.player.x - e.x, this.player.y - e.y);
+        const maxD = Math.min(stepDist, Math.max(0, n.d - (e.r + this.player.r - 2)));
+        const ray = this.castLaserRay(e.x, e.y, n.x, n.y, maxD + e.r, e.id);
+        const d = Math.min(maxD, Math.max(0, ray.dist - e.r));
+        targetX = clamp(e.x + n.x * d, ARENA.x + e.r + 6, ARENA.right - e.r - 6);
+        targetY = clamp(e.y + n.y * d, ARENA.y + e.r + 6, ARENA.bottom - e.r - 6);
+        intent = { ...oldIntent, dirX: n.x, dirY: n.y, targetX, targetY };
+      } else if (oldIntent.type === 'charge' || oldIntent.type === 'boss_charge') {
+        const dashLen = oldIntent.dashLen ?? (e.kind === 'boss' ? 245 : 215);
+        const ray = this.castLaserRay(e.x, e.y, oldIntent.dirX, oldIntent.dirY, dashLen, e.id);
+        const stopD = Math.max(0, ray.dist - e.r);
+        targetX = clamp(e.x + oldIntent.dirX * stopD, ARENA.x + e.r + 4, ARENA.right - e.r - 4);
+        targetY = clamp(e.y + oldIntent.dirY * stopD, ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
+        if (ray.blocker.kind === 'enemy' && ray.blocker.id !== null) {
+          crashEnemyId = ray.blocker.id;
+        }
+        intent = { ...oldIntent, targetX, targetY };
+      }
+
+      e.intent = intent;
+      return {
+        enemyId: e.id,
+        startX: e.x,
+        startY: e.y,
+        targetX,
+        targetY,
+        intent,
+        crashEnemyId,
+        fired: false,
+        hitChecked: false,
+      };
+    });
     this.phase = 'enemy_turn';
+  }
+
+  private checkEmberStepOnEnemy(e: VectorEnemy): void {
+    for (const em of this.embers) {
+      if (!em.alive) continue;
+      if (dist(e.x, e.y, em.x, em.y) < e.r + em.r + 5) {
+        em.alive = false;
+        this.emit({ type: 'ember_pop', x: em.x, y: em.y });
+        this.emitMod('EMBER_TRAIL', 'POP!', em.x, em.y);
+        this.damageEnemy(e, 1, 'EMBER_TRAIL', 0, 0);
+      }
+    }
   }
 
   private stepEnemyTurn(dt: number): void {
@@ -2768,20 +3789,10 @@ export class VectorSim {
       if (intent.type === 'step') {
         e.x = lerp(act.startX, act.targetX, ease);
         e.y = lerp(act.startY, act.targetY, ease);
-        // Check ember mines stepped on
-        for (const em of this.embers) {
-          if (!em.alive) continue;
-          if (dist(e.x, e.y, em.x, em.y) < e.r + em.r + 5) {
-            em.alive = false;
-            this.emit({ type: 'ember_pop', x: em.x, y: em.y });
-            this.emitMod('EMBER_TRAIL', 'POP!', em.x, em.y);
-            this.damageEnemy(e, 1, 'EMBER_TRAIL', 0, 0);
-          }
-        }
+        this.checkEmberStepOnEnemy(e);
         if (e.alive && !act.hitChecked && dist(e.x, e.y, this.player.x, this.player.y) <= e.r + this.player.r + 8) {
           act.hitChecked = true;
           this.damagePlayer();
-          // Knock-away separation so overlapping enemies never camp the player
           const n = normalize(e.x - this.player.x, e.y - this.player.y);
           e.x = clamp(this.player.x + n.x * (e.r + this.player.r + 14), ARENA.x + e.r + 4, ARENA.right - e.r - 4);
           e.y = clamp(this.player.y + n.y * (e.r + this.player.r + 14), ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
@@ -2791,12 +3802,23 @@ export class VectorSim {
       } else if (intent.type === 'charge' || intent.type === 'boss_charge') {
         e.x = lerp(act.startX, act.targetX, ease);
         e.y = lerp(act.startY, act.targetY, ease);
-        if (!act.hitChecked && dist(e.x, e.y, this.player.x, this.player.y) <= e.r + this.player.r + 4) {
+        this.checkEmberStepOnEnemy(e);
+        if (e.alive && !act.hitChecked && dist(e.x, e.y, this.player.x, this.player.y) <= e.r + this.player.r + 4) {
           act.hitChecked = true;
           this.damagePlayer();
           const n = normalize(e.x - this.player.x, e.y - this.player.y);
           e.x = clamp(this.player.x + n.x * (e.r + this.player.r + 14), ARENA.x + e.r + 4, ARENA.right - e.r - 4);
           e.y = clamp(this.player.y + n.y * (e.r + this.player.r + 14), ARENA.y + e.r + 4, ARENA.bottom - e.r - 4);
+          act.targetX = e.x;
+          act.targetY = e.y;
+        }
+        if (e.alive && act.crashEnemyId !== null && t >= 0.92 && !act.fired) {
+          act.fired = true;
+          const victim = this.enemies.find((x) => x.id === act.crashEnemyId && x.alive);
+          if (victim) {
+            this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
+            this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
+          }
         }
       } else if (intent.type === 'laser' && !act.fired && t >= 0.45) {
         act.fired = true;
@@ -2815,16 +3837,15 @@ export class VectorSim {
         if (hitP !== null) {
           this.damagePlayer();
         } else if (ray.blocker.kind === 'enemy' && ray.blocker.id !== null) {
-          // Friendly fire!
           const victim = this.enemies.find((x) => x.id === ray.blocker.id && x.alive);
           if (victim) {
+            this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
             this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
           }
         }
         if (e.kind === 'boss' && intent.summon) {
-          const sx = clamp(e.x + (this.stageTurn % 2 === 0 ? -68 : 68), ARENA.x + 42, ARENA.right - 42);
-          const sy = clamp(e.y + 52, ARENA.y + 60, ARENA.bottom - 180);
-          this.pendingMinis.push({ x: sx, y: sy, vx: 0, vy: 0 });
+          const sp = intent.summonPos ?? this.findClearSpot(e.x + (this.stageTurn % 2 === 0 ? -74 : 74), e.y + 54, 10, 12);
+          this.pendingMinis.push({ x: sp.x, y: sp.y, vx: 0, vy: 0 });
         }
       } else if (intent.type === 'radial' && intent.rays && !act.fired && t >= 0.45) {
         act.fired = true;
@@ -2842,7 +3863,15 @@ export class VectorSim {
             width: 6,
             isEnemy: true,
           });
-          if (hitP !== null) hitAny = true;
+          if (hitP !== null) {
+            hitAny = true;
+          } else if (ray.blocker.kind === 'enemy' && ray.blocker.id !== null) {
+            const victim = this.enemies.find((x) => x.id === ray.blocker.id && x.alive);
+            if (victim && victim.kind !== 'boss') {
+              this.emit({ type: 'friendly_fire', x: victim.x, y: victim.y });
+              this.damageEnemy(victim, 1, 'friendly_fire', 0, 0);
+            }
+          }
         }
         if (hitAny) this.damagePlayer();
       }
@@ -2851,14 +3880,18 @@ export class VectorSim {
     this.flushPendingMinis();
 
     if (t >= 1) {
-      // Gentle overtime pulse past 13 turns
-      if (this.stageTurn >= 14 && this.livingEnemies().length > 0) {
+      // Gentle overtime pulse past 14 turns (only emit when it actually triggers)
+      if (this.stageTurn >= OVERTIME_DAMAGE_TURN && this.livingEnemies().length > 0 && !this.enemyTurnHurtDone) {
         this.emit({ type: 'overtime', x: this.player.x, y: this.player.y });
         if (!this.cozy) this.damagePlayer();
       }
 
-      if (this.enemies.some((e) => e.alive && e.kind === 'boss')) {
-        this.bossPhaseTick++;
+      for (const e of this.enemies) {
+        if (e.alive && e.kind === 'boss') {
+          this.bossPhaseTick++;
+          if (e.shieldBrokenTurns[0] > 0) e.shieldBrokenTurns[0]--;
+          if (e.shieldBrokenTurns[1] > 0) e.shieldBrokenTurns[1]--;
+        }
       }
 
       // Decay temp obstacles & gravity wells

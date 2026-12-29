@@ -31,40 +31,46 @@ import {
   ARENA,
   MAX_DRAG_PX,
   MIN_DRAG_PX,
+  OVERTIME_ESCALATE_TURN,
   TOTAL_STAGES,
   VectorSim,
   type VectorEnemy,
   type VectorEvent,
 } from './engine';
-import { VECTOR_UPGRADES } from './upgrades';
+import { VECTOR_ROUTE_MAP, VECTOR_UPGRADES, VECTOR_UPGRADE_MAP } from './upgrades';
 
 export const VECTOR_META: GameMetadata = {
   id: 'vector',
   name: 'VECTOR',
   kicker: 'Slingshot Billiards',
   tagline: 'Pull back anywhere to bank, domino-slam, and pocket foes.',
-  controlSummary: 'Drag back anywhere to aim & launch. Release inside the puck ring to cancel.',
+  controlSummary: 'Drag back anywhere to aim & launch. Return to drag anchor, right-click, or Esc to cancel. Hold during a shot for 2× speed.',
   verbPill: 'SLING',
   accent: 'sage',
   icon: 'game_vector',
   upgradeCount: VECTOR_UPGRADES.length,
   totalStages: TOTAL_STAGES,
   legend: [
-    { shape: 'player', color: PALETTE.sage, label: 'Striker', desc: 'Your puck. Fast hits (420+ px/s) deal 2 dmg.' },
-    { shape: 'pocket', color: PALETTE.voidWell, label: 'Void Pocket', desc: 'Knocks non-bosses out instantly; bosses take 2 dmg.' },
-    { shape: 'circle', color: PALETTE.terra, label: 'Stepper', desc: 'Advances toward you each turn.' },
-    { shape: 'square', color: PALETTE.stone, label: 'Block', desc: 'Heavy 3-HP living bumper that resists knockback.' },
-    { shape: 'triangle', color: PALETTE.cobalt, label: 'Charger', desc: 'Dashes along its telegraphed lane.' },
+    { shape: 'player', color: PALETTE.sage, label: 'Striker', desc: 'Fast hits (410+ px/s) and any bank shot deal 2 dmg.' },
+    { shape: 'pocket', color: PALETTE.voidWell, label: 'Void Pocket', desc: 'Instant KO on non-bosses; bosses take 3 dmg + crack 1 shield.' },
+    { shape: 'circle', color: PALETTE.terra, label: 'Stepper', desc: 'Advances toward you each turn. Minis appear in warm coral.' },
+    { shape: 'square', color: PALETTE.stone, label: 'Block', desc: 'Heavy 4–6 HP living bumper that resists knockback.' },
+    { shape: 'triangle', color: PALETTE.cobalt, label: 'Charger', desc: 'Dashes along its telegraphed lane (friendly fire on crash!).' },
     { shape: 'diamond', color: PALETTE.plum, label: 'Sniper', desc: 'Fires a beam with friendly fire & pillar cover.' },
     { shape: 'octagon', color: PALETTE.ochre, label: 'Splitter', desc: 'Splits into 2 mini-steppers unless void-KO’d.' },
-    { shape: 'hexagon', color: PALETTE.boss, label: 'Hex Core', desc: 'Boss with 2 orbiting shields & 3-phase cycle.' },
-    { shape: 'circle', color: PALETTE.rail, label: 'Bumper', desc: 'Elastic peg; slams hurt fast-moving foes.' },
-    { shape: 'ring', color: PALETTE.sage, label: 'Chime Peg', desc: 'Pass-through bell that refreshes your speed.' },
-    { shape: 'crystal', color: PALETTE.gold, label: 'Pop-Gem', desc: 'Bursts in a 74px shockwave & confetti pop.' },
+    { shape: 'hexagon', color: PALETTE.boss, label: 'Hex Core', desc: 'Boss with 2 crackable orbiting shields & 3-phase cycle.' },
+    { shape: 'circle', color: PALETTE.rail, label: 'Bumper', desc: 'Elastic peg; slams hurt knocked foes.' },
+    { shape: 'ring', color: PALETTE.sage, label: 'Chime Peg', desc: 'Pass-through bell that surges your speed & power.' },
+    { shape: 'crystal', color: PALETTE.gold, label: 'Pop-Gem', desc: 'Bursts in a 74px shockwave & cracks nearby boss shields.' },
     { shape: 'bar', color: PALETTE.sageLight, label: 'Boost Lane', desc: 'Accelerates pucks and foes along arrows.' },
-    { shape: 'tile', color: PALETTE.cobalt, label: 'Guard Pedestal', desc: 'Grants +1 temporary Guard ring.' },
+    { shape: 'tile', color: PALETTE.cobalt, label: 'Guard Pedestal', desc: 'Grants +1 temporary Guard ring (stacks to 2).' },
   ],
 };
+
+interface TrailPt {
+  x: number;
+  y: number;
+}
 
 class VectorGame implements GamePrototype {
   readonly meta = VECTOR_META;
@@ -81,19 +87,33 @@ class VectorGame implements GamePrototype {
   private paused = false;
   private mounted = false;
 
-  // Pointer drag state
+  // Pointer drag, input buffering & 2× speed state
   private dragging = false;
   private pointerId: number | null = null;
   private dragStart = { x: 0, y: 0 };
   private dragNow = { x: 0, y: 0 };
+  private fastForward = false;
+  private ffPointerId: number | null = null;
+  private bufferedDrag: { pointerId: number; pos: { x: number; y: number } } | null = null;
+
+  // Motion trails & UI juice state
+  private trails = new Map<string, TrailPt[]>();
+  private lastModSoundMs = 0;
+  private comboPulse = 0;
+  private lastComboSeen = 0;
+  private stageBannerText = '';
+  private stageBannerTimer = 0;
 
   private onPointerDownBound = (e: PointerEvent) => this.handlePointerDown(e);
   private onPointerMoveBound = (e: PointerEvent) => this.handlePointerMove(e);
   private onPointerUpBound = (e: PointerEvent) => this.handlePointerUp(e);
   private onPointerCancelBound = (e: PointerEvent) => this.handlePointerUp(e);
+  private onContextMenuBound = (e: MouseEvent) => this.handleContextMenu(e);
+  private onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
 
   private lastHudKey = '';
   private stageClearDelay = 0;
+  private applyingUpgrade = false;
   private pendingUpgradeOffer: { choices: UpgradeOffer[]; subtitle?: string } | null = null;
   private pendingRouteOffer: { routes: RouteOption[]; subtitle?: string } | null = null;
 
@@ -106,6 +126,11 @@ class VectorGame implements GamePrototype {
       },
       onOfferRoutes: (routes, subtitle) => {
         this.pendingRouteOffer = { routes, subtitle };
+        // Fix Encore Stage 25 softlock: when all 24 mods are owned, openRouteOffer() is called
+        // directly (not from applyUpgrade), so schedule stageClearDelay to flush it!
+        if (!this.applyingUpgrade) {
+          this.stageClearDelay = 0.55;
+        }
       },
       onRunEnd: (won) => {
         this.pushHud();
@@ -122,11 +147,14 @@ class VectorGame implements GamePrototype {
 
     canvas.style.touchAction = 'none';
     canvas.addEventListener('pointerdown', this.onPointerDownBound);
+    canvas.addEventListener('contextmenu', this.onContextMenuBound);
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
     window.addEventListener('pointercancel', this.onPointerCancelBound);
+    window.addEventListener('keydown', this.onKeyDownBound);
 
     this.lastTs = performance.now();
+    this.announceStageStart(true);
     this.pushHud(true);
     this.loop(this.lastTs);
   }
@@ -139,28 +167,40 @@ class VectorGame implements GamePrototype {
     if (this.canvasCtrl) {
       const c = this.canvasCtrl.canvas;
       c.removeEventListener('pointerdown', this.onPointerDownBound);
+      c.removeEventListener('contextmenu', this.onContextMenuBound);
       window.removeEventListener('pointermove', this.onPointerMoveBound);
       window.removeEventListener('pointerup', this.onPointerUpBound);
       window.removeEventListener('pointercancel', this.onPointerCancelBound);
+      window.removeEventListener('keydown', this.onKeyDownBound);
       this.canvasCtrl.destroy();
       this.canvasCtrl = null;
     }
     this.callbacks = null;
     this.dragging = false;
     this.pointerId = null;
+    this.fastForward = false;
+    this.ffPointerId = null;
+    this.bufferedDrag = null;
     this.mounted = false;
   }
 
   startNewRun(seedCode?: string, cozy?: boolean): void {
     this.particles.clear();
+    this.trails.clear();
     this.hitstop.reset();
     this.dragging = false;
     this.pointerId = null;
+    this.fastForward = false;
+    this.ffPointerId = null;
+    this.bufferedDrag = null;
     this.stageClearDelay = 0;
     this.pendingUpgradeOffer = null;
     this.pendingRouteOffer = null;
+    this.lastComboSeen = 0;
+    this.comboPulse = 0;
     this.paused = false;
     this.sim.startNewRun(seedCode, cozy ?? this.sim.cozy);
+    this.announceStageStart(true);
     this.pushHud(true);
   }
 
@@ -172,7 +212,12 @@ class VectorGame implements GamePrototype {
   }
 
   applyUpgrade(id: string): void {
-    this.sim.applyUpgrade(id);
+    this.applyingUpgrade = true;
+    try {
+      this.sim.applyUpgrade(id);
+    } finally {
+      this.applyingUpgrade = false;
+    }
     this.flushPendingOffers();
     this.pushHud(true);
   }
@@ -180,6 +225,8 @@ class VectorGame implements GamePrototype {
   chooseRoute(routeId: string): void {
     this.sim.chooseRoute(routeId);
     this.particles.clear();
+    this.trails.clear();
+    this.announceStageStart(false);
     this.pushHud(true);
   }
 
@@ -193,6 +240,9 @@ class VectorGame implements GamePrototype {
     if (paused) {
       this.dragging = false;
       this.pointerId = null;
+      this.fastForward = false;
+      this.ffPointerId = null;
+      this.bufferedDrag = null;
     }
   }
 
@@ -208,9 +258,32 @@ class VectorGame implements GamePrototype {
       cozy: this.sim.cozy,
       isEncore: this.sim.isEncore,
       turns: this.sim.turns,
+      stageTurn: this.sim.stageTurn,
       roomArchetype: this.sim.roomArchetype,
+      starterModId: this.sim.starterModId,
       maxShotSeconds: Number(this.sim.maxShotSeconds.toFixed(3)),
     };
+  }
+
+  private announceStageStart(isNewRun: boolean): void {
+    if (isNewRun && this.sim.starterModId) {
+      const def = VECTOR_UPGRADE_MAP[this.sim.starterModId];
+      if (def) {
+        this.callbacks?.onToast?.(`Starter mod: ${def.name}`);
+        this.stageBannerText = `STAGE 1 • ${def.name.toUpperCase()}`;
+        this.stageBannerTimer = 1.65;
+        return;
+      }
+    }
+    if (this.sim.isBossStage()) {
+      this.stageBannerText = `STAGE ${this.sim.stage} • HEX CORE BOSS`;
+      this.stageBannerTimer = 1.65;
+    } else {
+      const route = VECTOR_ROUTE_MAP[this.sim.roomArchetype];
+      const title = route ? route.title.toUpperCase() : 'CLASSIC TABLE';
+      this.stageBannerText = `STAGE ${this.sim.stage} • ${title}`;
+      this.stageBannerTimer = 1.35;
+    }
   }
 
   private flushPendingOffers(): void {
@@ -244,13 +317,17 @@ class VectorGame implements GamePrototype {
   private pushHud(force = false): void {
     if (!this.callbacks) return;
     const alive = this.sim.livingEnemies().length;
+    const route = VECTOR_ROUTE_MAP[this.sim.roomArchetype];
+    const arenaLabel = this.sim.isBossStage() ? 'Boss Arena' : route?.title ?? 'Classic Table';
     const statusText =
       this.sim.phase === 'aim'
-        ? 'Your turn — drag back to sling'
+        ? `${arenaLabel} — drag back to sling`
         : this.sim.phase === 'enemy_turn'
           ? 'Enemies moving…'
           : this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle'
-            ? 'Resolving shot…'
+            ? this.fastForward
+              ? 'Resolving shot (2×)…'
+              : 'Resolving shot — hold for 2×'
             : this.sim.phase === 'offer_upgrade'
               ? 'Draft a mod'
               : this.sim.phase === 'offer_route'
@@ -258,6 +335,11 @@ class VectorGame implements GamePrototype {
                 : this.sim.won
                   ? 'Victory!'
                   : 'Run ended';
+
+    const metricLabel =
+      this.sim.stats.bestChain >= 2
+        ? `T${this.sim.turns} • ×${this.sim.stats.bestChain}`
+        : `T${this.sim.turns}`;
 
     const key = [
       this.sim.hp,
@@ -269,8 +351,11 @@ class VectorGame implements GamePrototype {
       this.sim.cozy ? 1 : 0,
       alive,
       this.sim.turns,
+      this.sim.stageTurn,
+      this.sim.stats.bestChain,
       this.sim.phase,
       this.sim.upgrades.length,
+      this.fastForward ? 1 : 0,
     ].join('|');
 
     if (!force && key === this.lastHudKey) return;
@@ -287,7 +372,7 @@ class VectorGame implements GamePrototype {
       seedCode: this.sim.seedCode,
       cozy: this.sim.cozy,
       remainingLabel: `${alive} left`,
-      metricLabel: `T${this.sim.turns}`,
+      metricLabel,
       statusText,
       activeMods: this.sim.getActiveUpgradeDefs(),
       hint:
@@ -297,23 +382,75 @@ class VectorGame implements GamePrototype {
     });
   }
 
+  private cancelActiveDrag(): void {
+    if (!this.dragging) return;
+    this.dragging = false;
+    this.pointerId = null;
+    sound.tap();
+  }
+
+  private handleContextMenu(e: MouseEvent): void {
+    if (this.dragging) {
+      e.preventDefault();
+      this.cancelActiveDrag();
+    }
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && this.dragging) {
+      this.cancelActiveDrag();
+    }
+  }
+
   private handlePointerDown(e: PointerEvent): void {
-    if (!this.canvasCtrl || this.paused || this.sim.phase !== 'aim') return;
+    if (!this.canvasCtrl || this.paused) return;
+    if (e.button === 2 && this.dragging) {
+      this.cancelActiveDrag();
+      return;
+    }
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     sound.unlock();
     const p = this.canvasCtrl.toWorld(e.clientX, e.clientY);
-    this.dragging = true;
-    this.pointerId = e.pointerId;
-    this.dragStart = p;
-    this.dragNow = p;
+
+    if (this.sim.phase === 'aim') {
+      this.dragging = true;
+      this.pointerId = e.pointerId;
+      this.dragStart = p;
+      this.dragNow = p;
+      return;
+    }
+
+    if (this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle') {
+      this.fastForward = true;
+      this.ffPointerId = e.pointerId;
+      this.pushHud();
+      return;
+    }
+
+    // Input buffering during the final 0.20s of enemy_turn
+    if (this.sim.phase === 'enemy_turn' && this.sim.enemyTurnDuration - this.sim.enemyTurnTimer <= 0.2) {
+      this.bufferedDrag = { pointerId: e.pointerId, pos: p };
+    }
   }
 
   private handlePointerMove(e: PointerEvent): void {
-    if (!this.dragging || !this.canvasCtrl || e.pointerId !== this.pointerId) return;
-    this.dragNow = this.canvasCtrl.toWorld(e.clientX, e.clientY);
+    if (!this.canvasCtrl) return;
+    if (this.dragging && e.pointerId === this.pointerId) {
+      this.dragNow = this.canvasCtrl.toWorld(e.clientX, e.clientY);
+    } else if (this.bufferedDrag && e.pointerId === this.bufferedDrag.pointerId) {
+      this.bufferedDrag.pos = this.canvasCtrl.toWorld(e.clientX, e.clientY);
+    }
   }
 
   private handlePointerUp(e: PointerEvent): void {
+    if (this.ffPointerId !== null && e.pointerId === this.ffPointerId) {
+      this.fastForward = false;
+      this.ffPointerId = null;
+      this.pushHud();
+    }
+    if (this.bufferedDrag && e.pointerId === this.bufferedDrag.pointerId) {
+      this.bufferedDrag = null;
+    }
     if (!this.dragging || e.pointerId !== this.pointerId) return;
     this.dragging = false;
     this.pointerId = null;
@@ -328,8 +465,18 @@ class VectorGame implements GamePrototype {
     }
     const power01 = clamp(d / MAX_DRAG_PX, 0.12, 1);
     if (this.sim.launchShot(dx, dy, power01)) {
+      this.trails.clear();
+      this.lastComboSeen = 0;
       sound.dash();
       this.pushHud();
+    }
+  }
+
+  private playModSound(): void {
+    const now = performance.now();
+    if (now - this.lastModSoundMs >= 75) {
+      this.lastModSoundMs = now;
+      sound.modTrigger();
     }
   }
 
@@ -341,7 +488,7 @@ class VectorGame implements GamePrototype {
         break;
       case 'wall_bounce':
         if (ev.warp) {
-          sound.modTrigger();
+          this.playModSound();
           this.particles.ring(ev.x, ev.y, 6, 28, PALETTE.plum, 0.28, 2.8);
         } else {
           sound.bounce(Math.min(7, this.sim.player.wallBounces));
@@ -351,14 +498,17 @@ class VectorGame implements GamePrototype {
       case 'bumper_hit':
         sound.bounce(ev.pinball ? 6 : 2);
         this.particles.ring(ev.x, ev.y, 10, ev.pinball ? 54 : 32, ev.pinball ? PALETTE.gold : PALETTE.terra, 0.28, 3);
+        if (ev.pinball) this.hitstop.trigger(18);
         this.shake.trigger(ev.pinball ? 2.8 : 1.5);
         break;
       case 'enemy_hit':
-        sound.impact(ev.powerHit ? 1.5 : 0.9);
-        this.hitstop.trigger(ev.powerHit ? 38 : 18);
+        sound.impact((ev.powerHit ? 1.45 : 0.9) + Math.min(0.45, ev.combo * 0.05));
+        this.hitstop.trigger(ev.powerHit ? 34 : 18);
         this.shake.trigger(ev.powerHit ? 2.8 : 1.6);
         this.particles.burst(ev.x, ev.y, ev.powerHit ? PALETTE.gold : PALETTE.terra, ev.powerHit ? 10 : 6, 130, 3, 0.34);
-        if (ev.powerHit) {
+        if (ev.bankShot) {
+          this.floatLabel(ev.x, ev.y - 20, `BANK -${ev.dmg}!`, PALETTE.white, 11, 0.68, PALETTE.gold);
+        } else if (ev.powerHit) {
           this.floatLabel(ev.x, ev.y - 18, `-${ev.dmg}!`, PALETTE.terra, 13, 0.62);
         } else {
           this.floatLabel(ev.x, ev.y - 16, `-${ev.dmg}`, PALETTE.ink, 11, 0.52);
@@ -368,10 +518,11 @@ class VectorGame implements GamePrototype {
         sound.pop(ev.combo);
         this.hitstop.trigger(ev.isVoid ? 48 : 34);
         this.shake.trigger(ev.isVoid ? 3.5 : 2.6);
-        this.particles.ring(ev.x, ev.y, 8, ev.isVoid ? 42 : 34, ev.isVoid ? PALETTE.sage : PALETTE.terra, 0.38, 3);
+        this.particles.ring(ev.x, ev.y, 8, ev.isVoid ? 44 : 34, ev.isVoid ? PALETTE.sage : PALETTE.terra, 0.38, 3);
         this.particles.burst(ev.x, ev.y, ev.isVoid ? PALETTE.sage : PALETTE.ochre, 12, 165, 3.6, 0.44);
         if (ev.isVoid) {
-          this.floatLabel(ev.x, ev.y - 18, 'VOID!', PALETTE.white, 11, 0.72, PALETTE.sage);
+          const text = ev.kind === 'splitter' ? 'CLEAN VOID!' : 'VOID!';
+          this.floatLabel(ev.x, ev.y - 18, text, PALETTE.white, 11, 0.74, PALETTE.sage);
         } else if (ev.combo >= 3) {
           this.floatLabel(ev.x, ev.y - 20, `${ev.combo}×`, PALETTE.ink, 12, 0.68, PALETTE.gold);
         }
@@ -381,7 +532,9 @@ class VectorGame implements GamePrototype {
         this.hitstop.trigger(ev.fused ? 36 : 20);
         this.shake.trigger(ev.fused ? 3.4 : 2.0);
         this.particles.burst(ev.x, ev.y, PALETTE.ochre, 8, 130, 3, 0.34);
-        this.floatLabel(ev.x, ev.y - 16, ev.fused ? 'DOMINO!' : 'BUMP!', PALETTE.white, 10, 0.6, PALETTE.ochre);
+        if (!ev.fused) {
+          this.floatLabel(ev.x, ev.y - 16, 'DOMINO!', PALETTE.white, 10, 0.6, PALETTE.ochre);
+        }
         break;
       case 'gem_pop':
         sound.shatter();
@@ -407,6 +560,17 @@ class VectorGame implements GamePrototype {
         this.particles.burst(ev.x, ev.y, PALETTE.terra, 9, 120, 3.2, 0.32);
         this.particles.ring(ev.x, ev.y, 4, 26, PALETTE.terra, 0.25, 2.5);
         break;
+      case 'shield_crack':
+        sound.shatter();
+        this.hitstop.trigger(36);
+        this.shake.trigger(3.4);
+        this.particles.confetti(ev.x, ev.y, [PALETTE.gold, PALETTE.white, PALETTE.boss], 16);
+        this.floatLabel(ev.x, ev.y - 18, 'CRACK!', PALETTE.white, 11, 0.72, PALETTE.gold);
+        break;
+      case 'friendly_fire':
+        sound.chain(4);
+        this.floatLabel(ev.x, ev.y - 20, 'FRIENDLY FIRE!', PALETTE.white, 9.5, 0.72, PALETTE.plum);
+        break;
       case 'shockwave':
         this.particles.ring(ev.x, ev.y, 10, ev.r, ev.color, 0.42, 3.2);
         if (ev.label) {
@@ -414,20 +578,26 @@ class VectorGame implements GamePrototype {
         }
         break;
       case 'beam':
-        if (!ev.isEnemy) sound.modTrigger();
+        if (!ev.isEnemy) this.playModSound();
         else sound.impact(1.2);
         this.particles.beam(ev.x1, ev.y1, ev.x2, ev.y2, ev.color, ev.width, 0.25);
         break;
       case 'tether':
-        sound.modTrigger();
+        this.playModSound();
         this.particles.beam(ev.x1, ev.y1, ev.x2, ev.y2, ev.color, 4.5, 0.28);
         break;
       case 'mod_trigger':
+        this.playModSound();
+        if (ev.modId === 'SPIKE_WALLS') this.hitstop.trigger(22);
         this.floatLabel(ev.x, ev.y - 20, ev.label, PALETTE.ink, 9.5, 0.62);
         break;
       case 'player_hurt':
-        sound.hurt();
-        this.shake.trigger(4.6);
+        if (ev.guardBlocked) {
+          sound.bounce(6);
+        } else {
+          sound.hurt();
+        }
+        this.shake.trigger(ev.guardBlocked ? 2.8 : 4.6);
         this.particles.ring(ev.x, ev.y, 10, 46, ev.guardBlocked ? PALETTE.cobalt : PALETTE.terra, 0.4, 3.4);
         if (ev.guardBlocked) {
           this.floatLabel(ev.x, ev.y - 22, 'GUARD!', PALETTE.white, 10, 0.7, PALETTE.cobalt);
@@ -436,6 +606,7 @@ class VectorGame implements GamePrototype {
         }
         break;
       case 'guard_gain':
+        sound.chain(5);
         this.particles.ring(ev.x, ev.y, 8, 34, PALETTE.cobalt, 0.42, 2.6);
         break;
       case 'stage_clear':
@@ -453,8 +624,76 @@ class VectorGame implements GamePrototype {
   }
 
   private floatLabel(x: number, y: number, text: string, color: string, size = 13, maxLife = 0.68, bg?: string): void {
-    // src/core/juice.ts infers color literal '#1E242B' because PALETTE is `as const`
     this.particles.label(x, y, text, color as typeof PALETTE.ink, size, maxLife, bg);
+  }
+
+  private pushTrail(key: string, x: number, y: number, maxLen = 10): void {
+    let arr = this.trails.get(key);
+    if (!arr) {
+      arr = [];
+      this.trails.set(key, arr);
+    }
+    const last = arr[arr.length - 1];
+    if (!last || Math.hypot(x - last.x, y - last.y) >= 3.5) {
+      arr.push({ x, y });
+      if (arr.length > maxLen) arr.shift();
+    }
+  }
+
+  private updateTrails(): void {
+    const activeShot = this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle';
+    if (!activeShot) {
+      this.trails.clear();
+      return;
+    }
+    const aliveKeys = new Set<string>();
+    const p = this.sim.player;
+    if (Math.hypot(p.vx, p.vy) >= 40 || this.sim.phase === 'boomerang') {
+      aliveKeys.add('p');
+      this.pushTrail('p', p.x, p.y, 11);
+    }
+    for (const o of this.sim.orbs) {
+      const k = `o:${o.id}`;
+      aliveKeys.add(k);
+      this.pushTrail(k, o.x, o.y, 8);
+    }
+    for (const e of this.sim.enemies) {
+      if (e.alive && Math.hypot(e.vx, e.vy) >= 50) {
+        const k = `e:${e.id}`;
+        aliveKeys.add(k);
+        this.pushTrail(k, e.x, e.y, 7);
+      }
+    }
+    for (const k of this.trails.keys()) {
+      if (!aliveKeys.has(k)) {
+        const arr = this.trails.get(k);
+        if (arr && arr.length > 1) arr.shift();
+        else this.trails.delete(k);
+      }
+    }
+  }
+
+  private drawTrails(ctx: CanvasRenderingContext2D): void {
+    for (const [k, pts] of this.trails) {
+      if (pts.length < 2) continue;
+      const isPlayer = k === 'p';
+      const isOrb = k.startsWith('o:');
+      const color = isPlayer ? PALETTE.sageLight : isOrb ? PALETTE.cobalt : PALETTE.terra;
+      const baseW = isPlayer ? 12 : isOrb ? 6.5 : 10;
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let i = 1; i < pts.length; i++) {
+        const a = i / pts.length;
+        ctx.globalAlpha = a * 0.34;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1.5, baseW * a);
+        ctx.beginPath();
+        ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+        ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   private loop(ts: number): void {
@@ -465,6 +704,8 @@ class VectorGame implements GamePrototype {
     if (!this.paused) {
       this.shake.update(rawDt);
       this.particles.update(rawDt);
+      if (this.stageBannerTimer > 0) this.stageBannerTimer = Math.max(0, this.stageBannerTimer - rawDt);
+      if (this.comboPulse > 0) this.comboPulse = Math.max(0, this.comboPulse - rawDt * 4.2);
 
       if (this.stageClearDelay > 0) {
         this.stageClearDelay = Math.max(0, this.stageClearDelay - rawDt);
@@ -472,9 +713,35 @@ class VectorGame implements GamePrototype {
           this.flushPendingOffers();
         }
       } else if (!this.hitstop.consume(rawDt)) {
-        this.sim.step(rawDt);
+        const activeShot = this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle';
+        if (this.fastForward && activeShot) {
+          this.sim.step(rawDt);
+          if (this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle') {
+            this.sim.step(rawDt);
+          }
+        } else {
+          this.sim.step(rawDt);
+        }
+        if (this.sim.phase !== 'shot' && this.sim.phase !== 'boomerang' && this.sim.phase !== 'rest_settle') {
+          this.fastForward = false;
+        }
       }
 
+      if (this.sim.turnChain > this.lastComboSeen) {
+        this.lastComboSeen = this.sim.turnChain;
+        if (this.sim.turnChain >= 2) this.comboPulse = 1;
+      }
+
+      // Consume buffered drag seamlessly when enemy turn finishes
+      if (this.bufferedDrag && this.sim.phase === 'aim') {
+        this.dragging = true;
+        this.pointerId = this.bufferedDrag.pointerId;
+        this.dragStart = this.bufferedDrag.pos;
+        this.dragNow = this.bufferedDrag.pos;
+        this.bufferedDrag = null;
+      }
+
+      this.updateTrails();
       this.pushHud();
     }
 
@@ -487,7 +754,7 @@ class VectorGame implements GamePrototype {
     const ctx = this.canvasCtrl.ctx;
     ctx.save();
     ctx.clearRect(0, 0, WORLD_W, WORLD_H);
-    ctx.fillStyle = PALETTE.desk;
+    ctx.fillStyle = PALETTE.paper;
     ctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
     ctx.translate(this.shake.x, this.shake.y);
@@ -520,7 +787,7 @@ class VectorGame implements GamePrototype {
 
     // Spike Wall edge teeth
     if (this.sim.has('SPIKE_WALLS')) {
-      ctx.fillStyle = 'rgba(217, 93, 57, 0.55)';
+      ctx.fillStyle = 'rgba(217, 93, 57, 0.58)';
       const step = 18;
       for (let x = ARENA.x + 36; x < ARENA.right - 34; x += step) {
         ctx.beginPath();
@@ -597,14 +864,15 @@ class VectorGame implements GamePrototype {
       ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(137, 91, 135, 0.08)';
       ctx.fill();
-      ctx.strokeStyle = `rgba(137, 91, 135, ${0.4 - pulse * 0.16})`;
+      ctx.strokeStyle = `rgba(137, 91, 135, ${0.42 - pulse * 0.16})`;
       ctx.lineWidth = 1.6;
       ctx.setLineDash([5, 5]);
+      ctx.lineDashOffset = -this.sim.time * 18;
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath();
       ctx.arc(w.x, w.y, 14 + pulse * 6, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(137, 91, 135, 0.25)';
+      ctx.fillStyle = 'rgba(137, 91, 135, 0.28)';
       ctx.fill();
       ctx.restore();
     }
@@ -613,8 +881,8 @@ class VectorGame implements GamePrototype {
     for (const p of this.sim.pockets) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r + 6, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(30, 36, 43, 0.11)';
+      ctx.arc(p.x, p.y, p.r + 7, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(30, 36, 43, 0.12)';
       ctx.fill();
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
@@ -709,7 +977,7 @@ class VectorGame implements GamePrototype {
       ctx.restore();
     }
 
-    // Obstacles (Bumpers & Pillars)
+    // Obstacles (Bumpers & Pillars, with TTL pips on temp BUMPER_WAKE bumpers)
     for (const obs of this.sim.obstacles) {
       const s = 1 + obs.pulse * 0.16;
       const r = obs.r * s;
@@ -726,18 +994,31 @@ class VectorGame implements GamePrototype {
         ctx.strokeStyle = PALETTE.ink;
         ctx.lineWidth = 1.4;
         ctx.stroke();
+        if (obs.temp && obs.ttl > 0 && obs.ttl <= 3) {
+          const pipCount = Math.min(2, obs.ttl);
+          for (let i = 0; i < pipCount; i++) {
+            const px = obs.x + (pipCount === 1 ? 0 : i === 0 ? -3.5 : 3.5);
+            ctx.beginPath();
+            ctx.arc(px, obs.y, 2, 0, Math.PI * 2);
+            ctx.fillStyle = PALETTE.ink;
+            ctx.fill();
+          }
+        }
       }
     }
 
-    // Enemy Intent Telegraphs (drawn beneath tokens for clarity)
+    // Enemy Intent Telegraphs (animated & beneath tokens)
     if (this.sim.phase === 'aim') {
       this.drawEnemyIntents(ctx);
     }
 
-    // Aim Preview (mod-aware!)
+    // Aim Preview (true-physics & mod-aware!)
     if (this.dragging && this.sim.phase === 'aim') {
       this.drawAimPreview(ctx);
     }
+
+    // Ceramic ink motion trails
+    this.drawTrails(ctx);
 
     // Enemies
     for (const e of this.sim.enemies) {
@@ -777,8 +1058,44 @@ class VectorGame implements GamePrototype {
       drawShadowCircle(ctx, sat.x, sat.y, sat.r, PALETTE.gold, PALETTE.ink, 1.8, 2);
     }
 
-    // Player Token
+    // Player Token + mid-shot mod cues
     const p = this.sim.player;
+    const activeShot = this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle';
+    if (this.sim.tempShields >= 2) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(54, 104, 153, 0.55)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 10.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (activeShot && p.bounces >= 1) {
+      ctx.save();
+      ctx.strokeStyle = this.sim.has('PHASE_BANK') ? PALETTE.terra : PALETTE.gold;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([5, 4]);
+      ctx.lineDashOffset = -this.sim.time * 40;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (activeShot && p.bankPulseCharge > 0) {
+      for (let i = 0; i < p.bankPulseCharge; i++) {
+        const a = this.sim.time * 5 + (i * Math.PI * 2) / p.bankPulseCharge;
+        const bx = p.x + Math.cos(a) * (p.r + 9);
+        const by = p.y + Math.sin(a) * (p.r + 9);
+        ctx.beginPath();
+        ctx.arc(bx, by, 3.1, 0, Math.PI * 2);
+        ctx.fillStyle = PALETTE.terra;
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.ink;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
     const sx = 1 + p.squash;
     const sy = Math.max(0.7, 1 - p.squash * 0.72);
     drawPlayerToken(ctx, p.x, p.y, p.r, {
@@ -795,6 +1112,34 @@ class VectorGame implements GamePrototype {
     // Particles (beams, shockwaves, confetti, labels)
     this.particles.draw(ctx);
 
+    // Live combo badge & 2× speed indicator during shots
+    if (activeShot && this.sim.turnChain >= 2) {
+      const sc = 1 + this.comboPulse * 0.22;
+      ctx.save();
+      ctx.translate(ARENA.right - 34, ARENA.y + 20);
+      ctx.scale(sc, sc);
+      drawFloatingPill(ctx, 0, 0, `×${this.sim.turnChain}`, PALETTE.ink, PALETTE.gold, 11);
+      ctx.restore();
+    }
+    if (this.fastForward && activeShot) {
+      drawFloatingPill(ctx, ARENA.x + 26, ARENA.y + 20, '2×', PALETTE.ink, PALETTE.white, 9.5);
+    }
+
+    // Overtime warning pill (Stage Turn >= 10)
+    if (this.sim.stageTurn >= OVERTIME_ESCALATE_TURN && this.sim.livingEnemies().length > 0 && this.sim.phase === 'aim') {
+      const left = this.sim.getOvertimeTurnsLeft();
+      const label = left > 0 ? `OVERTIME IN ${left}` : 'OVERTIME!';
+      drawFloatingPill(ctx, ARENA.cx, ARENA.y + 18, label, left > 0 ? PALETTE.ochre : PALETTE.terra, PALETTE.white, 9);
+    }
+
+    // Brief stage / starter-mod banner (below top hint space)
+    if (this.stageBannerTimer > 0 && this.stageBannerText && !this.dragging) {
+      ctx.save();
+      ctx.globalAlpha = clamp(this.stageBannerTimer / 0.4, 0, 1);
+      drawFloatingPill(ctx, ARENA.cx, ARENA.y + 42, this.stageBannerText, PALETTE.ink, PALETTE.white, 9.5);
+      ctx.restore();
+    }
+
     // Room 1 Turn 1 floating drag hint on canvas
     if (this.sim.stage === 1 && this.sim.turns === 0 && this.sim.phase === 'aim' && !this.dragging) {
       const bob = Math.sin(this.sim.time * 4) * 3;
@@ -806,6 +1151,11 @@ class VectorGame implements GamePrototype {
   }
 
   private drawEnemyIntents(ctx: CanvasRenderingContext2D): void {
+    const px = this.sim.player.x;
+    const py = this.sim.player.y;
+    const pr = this.sim.player.r;
+    const dashOffset = -this.sim.time * 26;
+
     for (const e of this.sim.enemies) {
       if (!e.alive || !e.intent) continue;
       const intent = e.intent;
@@ -813,17 +1163,32 @@ class VectorGame implements GamePrototype {
 
       ctx.save();
       if (intent.type === 'laser') {
-        ctx.strokeStyle = 'rgba(217, 93, 57, 0.55)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = 'rgba(217, 93, 57, 0.62)';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = dashOffset;
         ctx.beginPath();
         ctx.moveTo(e.x, e.y);
         ctx.lineTo(intent.targetX, intent.targetY);
         ctx.stroke();
+
+        // Boss summon telegraph ring
+        if (e.kind === 'boss' && intent.summon && intent.summonPos) {
+          const sp = intent.summonPos;
+          const pulse = 0.5 + 0.5 * Math.sin(this.sim.time * 6);
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = `rgba(217, 93, 57, ${0.45 + pulse * 0.35})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 12 + pulse * 3, 0, Math.PI * 2);
+          ctx.stroke();
+          drawFloatingPill(ctx, sp.x, sp.y - 18, '+MINI', PALETTE.terra, PALETTE.white, 7.5);
+        }
       } else if (intent.type === 'radial' && intent.rays) {
-        ctx.strokeStyle = 'rgba(122, 36, 24, 0.45)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = 'rgba(122, 36, 24, 0.52)';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 5]);
+        ctx.lineDashOffset = dashOffset;
         for (const ray of intent.rays) {
           ctx.beginPath();
           ctx.moveTo(e.x, e.y);
@@ -831,19 +1196,39 @@ class VectorGame implements GamePrototype {
           ctx.stroke();
         }
       } else if (intent.type === 'charge' || intent.type === 'boss_charge') {
-        ctx.strokeStyle = 'rgba(54, 104, 153, 0.45)';
+        // Translucent charge corridor shading
+        ctx.strokeStyle = 'rgba(54, 104, 153, 0.14)';
+        ctx.lineWidth = e.r * 1.75;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(e.x, e.y);
+        ctx.lineTo(intent.targetX, intent.targetY);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(54, 104, 153, 0.58)';
         ctx.lineWidth = 2.4;
-        ctx.setLineDash([6, 4]);
+        ctx.setLineDash([7, 4]);
+        ctx.lineDashOffset = dashOffset;
         ctx.beginPath();
         ctx.moveTo(e.x, e.y);
         ctx.lineTo(intent.targetX, intent.targetY);
         ctx.stroke();
         ctx.setLineDash([]);
-        drawArrow(ctx, e.x + intent.dirX * 16, e.y + intent.dirY * 16, intent.targetX, intent.targetY, 'rgba(54, 104, 153, 0.55)', 2, 7);
+        drawArrow(ctx, e.x + intent.dirX * 16, e.y + intent.dirY * 16, intent.targetX, intent.targetY, 'rgba(54, 104, 153, 0.65)', 2, 7);
       } else if (intent.type === 'step') {
         const d = Math.hypot(intent.targetX - e.x, intent.targetY - e.y);
+        const threatening = Math.hypot(intent.targetX - px, intent.targetY - py) <= e.r + pr + 10;
         if (d > 10) {
-          drawArrow(ctx, e.x, e.y, intent.targetX, intent.targetY, 'rgba(217, 93, 57, 0.28)', 1.8, 6);
+          drawArrow(
+            ctx,
+            e.x,
+            e.y,
+            intent.targetX,
+            intent.targetY,
+            threatening ? 'rgba(217, 93, 57, 0.68)' : 'rgba(217, 93, 57, 0.28)',
+            threatening ? 2.4 : 1.8,
+            threatening ? 7.5 : 6
+          );
         }
       }
       ctx.restore();
@@ -853,7 +1238,7 @@ class VectorGame implements GamePrototype {
   private drawEnemy(ctx: CanvasRenderingContext2D, e: VectorEnemy): void {
     const flash = e.hitFlash > 0.22;
 
-    // Boss orbiting Shield Bumpers + dashed orbit ring
+    // Boss orbiting Shield Bumpers (intact vs cracked dashed outline)
     if (e.kind === 'boss') {
       ctx.save();
       ctx.strokeStyle = 'rgba(122, 36, 24, 0.26)';
@@ -864,12 +1249,23 @@ class VectorGame implements GamePrototype {
       ctx.stroke();
       ctx.restore();
 
-      for (const sh of this.sim.getBossShieldPositions(e)) {
-        drawShadowCircle(ctx, sh.x, sh.y, sh.r, PALETTE.gold, PALETTE.ink, 2, 2.5);
-        ctx.beginPath();
-        ctx.arc(sh.x, sh.y, sh.r * 0.44, 0, Math.PI * 2);
-        ctx.fillStyle = PALETTE.white;
-        ctx.fill();
+      for (const sh of this.sim.getAllBossShields(e)) {
+        if (sh.broken) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(229, 169, 59, 0.45)';
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.arc(sh.x, sh.y, sh.r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          drawShadowCircle(ctx, sh.x, sh.y, sh.r, PALETTE.gold, PALETTE.ink, 2, 2.5);
+          ctx.beginPath();
+          ctx.arc(sh.x, sh.y, sh.r * 0.44, 0, Math.PI * 2);
+          ctx.fillStyle = PALETTE.white;
+          ctx.fill();
+        }
       }
     }
 
@@ -892,7 +1288,8 @@ class VectorGame implements GamePrototype {
     ctx.rotate(-e.squashAngle);
 
     if (e.kind === 'stepper') {
-      drawShadowCircle(ctx, 0, 0, e.r, flash ? PALETTE.white : e.isMini ? PALETTE.ochre : PALETTE.terra, PALETTE.ink, 2.1, 3);
+      const fill = flash ? PALETTE.white : e.isMini ? '#E58A65' : PALETTE.terra;
+      drawShadowCircle(ctx, 0, 0, e.r, fill, PALETTE.ink, 2.1, 3);
       if (!e.isMini) {
         ctx.beginPath();
         ctx.arc(0, -e.r * 0.22, e.r * 0.42, Math.PI * 1.15, Math.PI * 1.85);
@@ -924,7 +1321,6 @@ class VectorGame implements GamePrototype {
       ctx.stroke();
     } else if (e.kind === 'boss') {
       drawPolygon(ctx, 0, 0, e.r, 6, 0, flash ? PALETTE.white : PALETTE.boss, PALETTE.ink, 2.6, 4);
-      // Player-tracking ceramic eyes
       const ex = Math.cos(e.eyeAngle) * 3.4;
       const ey = Math.sin(e.eyeAngle) * 3.4;
       for (const side of [-1, 1]) {
@@ -960,33 +1356,56 @@ class VectorGame implements GamePrototype {
     const dy = this.dragStart.y - this.dragNow.y;
     const dragLen = Math.hypot(dx, dy);
 
-    // Cancel halo inside puck when drag < MIN_DRAG_PX
+    // Honest cancel reticle at dragStart
     if (dragLen < MIN_DRAG_PX) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r + 12, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(217, 93, 57, 0.7)';
+      ctx.arc(this.dragStart.x, this.dragStart.y, MIN_DRAG_PX + 2, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(217, 93, 57, 0.75)';
       ctx.lineWidth = 2.2;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
       ctx.restore();
-      drawFloatingPill(ctx, p.x, p.y - p.r - 18, 'CANCEL', PALETTE.terra, PALETTE.white, 8.5);
+      drawFloatingPill(ctx, this.dragStart.x, this.dragStart.y - 24, 'CANCEL', PALETTE.terra, PALETTE.white, 8.5);
       return;
     }
 
     const preview = this.sim.previewShot(dx, dy);
 
+    // Subtle drag anchor ring
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(this.dragStart.x, this.dragStart.y, 7, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(30, 36, 43, 0.25)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+
     // GHOST_TWIN mirror path
     if (preview.mirrorPoints && preview.mirrorPoints.length > 1) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(54, 104, 153, 0.42)';
+      ctx.strokeStyle = 'rgba(54, 104, 153, 0.45)';
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 6]);
       ctx.beginPath();
       preview.mirrorPoints.forEach((pt, idx) => {
-        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        if (idx === 0 || pt.warpResume) ctx.moveTo(pt.x, pt.y);
         else ctx.lineTo(pt.x, pt.y);
       });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Pop-Gem predicted blast rings
+    for (const gh of preview.gemHits) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(gh.x, gh.y, gh.r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(229, 169, 59, 0.08)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(229, 169, 59, 0.65)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 4]);
       ctx.stroke();
       ctx.restore();
     }
@@ -1014,17 +1433,55 @@ class VectorGame implements GamePrototype {
     ctx.beginPath();
     preview.points.forEach((pt, i) => {
       if (i === 0 || pt.warpResume) ctx.moveTo(pt.x, pt.y);
-      else if (!pt.warpBreak) ctx.lineTo(pt.x, pt.y);
       else ctx.lineTo(pt.x, pt.y);
     });
     ctx.stroke();
+    ctx.restore();
+
+    // BOOMERANG_REST predicted reel-back arc
+    if (preview.boomArc && preview.boomArc.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(137, 91, 135, 0.72)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      preview.boomArc.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Predicted resting spot + danger warning
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(preview.endX, preview.endY, preview.restInDanger ? p.r + 3 : 4.5, 0, Math.PI * 2);
+    if (preview.restInDanger) {
+      ctx.strokeStyle = PALETTE.terra;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      drawFloatingPill(ctx, preview.endX, preview.endY + p.r + 14, 'DANGER', PALETTE.terra, PALETTE.white, 7.5);
+    } else {
+      ctx.fillStyle = 'rgba(30, 36, 43, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.ink;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
     ctx.restore();
 
     // Bounce markers
     for (const bp of preview.bouncePoints) {
       ctx.beginPath();
       ctx.arc(bp.x, bp.y, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = bp.kind === 'warp' ? PALETTE.plum : bp.kind === 'bumper' ? PALETTE.gold : PALETTE.white;
+      ctx.fillStyle =
+        bp.kind === 'warp'
+          ? PALETTE.plum
+          : bp.kind === 'bumper' || bp.kind === 'shield'
+            ? PALETTE.gold
+            : PALETTE.white;
       ctx.fill();
       ctx.strokeStyle = PALETTE.ink;
       ctx.lineWidth = 1.5;
@@ -1052,27 +1509,53 @@ class VectorGame implements GamePrototype {
       ctx.stroke();
     }
 
-    // Predicted enemy hit highlight & color-coded knockback vector
+    // Predicted enemy hit highlight, KO/DMG pill & simulated knockback path
     if (preview.hitTarget && preview.knockback) {
       const ht = preview.hitTarget;
       const kb = preview.knockback;
       ctx.beginPath();
       ctx.arc(ht.x, ht.y, ht.r + 5, 0, Math.PI * 2);
-      ctx.strokeStyle = PALETTE.terra;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = ht.isLethal ? PALETTE.gold : ht.phaseThrough ? PALETTE.sage : PALETTE.terra;
+      ctx.lineWidth = ht.isLethal ? 2.8 : 2;
       ctx.stroke();
 
       const kbColor =
         kb.outcome === 'void'
           ? PALETTE.sage
-          : kb.outcome === 'domino'
-            ? PALETTE.ochre
-            : kb.outcome === 'slam'
-              ? PALETTE.terra
-              : PALETTE.inkSoft;
-      drawArrow(ctx, kb.x, kb.y, kb.x + kb.dx * kb.len, kb.y + kb.dy * kb.len, kbColor, 2.8, 9);
-      if (kb.outcome !== 'open') {
-        drawFloatingPill(ctx, kb.x + kb.dx * (kb.len + 12), kb.y + kb.dy * (kb.len + 12), kb.outcome.toUpperCase(), kbColor, PALETTE.white, 8);
+          : kb.outcome === 'gem'
+            ? PALETTE.gold
+            : kb.outcome === 'domino'
+              ? PALETTE.ochre
+              : kb.outcome === 'slam'
+                ? PALETTE.terra
+                : PALETTE.inkSoft;
+
+      if (kb.path.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = kbColor;
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        kb.path.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+        const prevPt = kb.path[kb.path.length - 2];
+        const endPt = kb.path[kb.path.length - 1];
+        drawArrow(ctx, prevPt.x, prevPt.y, endPt.x, endPt.y, kbColor, 2.4, 8.5);
+        if (kb.outcome !== 'open') {
+          drawFloatingPill(ctx, endPt.x, endPt.y - 12, kb.outcome.toUpperCase(), kbColor, PALETTE.white, 8);
+        }
+        ctx.restore();
+      }
+
+      if (ht.isLethal) {
+        drawFloatingPill(ctx, ht.x, ht.y - ht.r - 14, 'KO!', PALETTE.gold, PALETTE.ink, 8.5);
+      } else if (ht.isBankShot) {
+        drawFloatingPill(ctx, ht.x, ht.y - ht.r - 14, `BANK -${ht.predictedDmg}!`, PALETTE.terra, PALETTE.white, 8);
+      } else if (ht.predictedDmg >= 2) {
+        drawFloatingPill(ctx, ht.x, ht.y - ht.r - 14, `-${ht.predictedDmg}!`, PALETTE.terra, PALETTE.white, 8.5);
       }
     }
 
@@ -1091,9 +1574,10 @@ class VectorGame implements GamePrototype {
     ctx.restore();
     drawShadowCircle(ctx, hx, hy, 5, PALETTE.sage, PALETTE.ink, 1.5, 1);
 
+    const isHotPower = (preview.hitTarget?.predictedDmg ?? 0) >= 2 || preview.power01 >= 0.7;
     ctx.save();
     ctx.font = `800 10px ${FONT_MONO}`;
-    drawFloatingPill(ctx, p.x, p.y - p.r - 18, `${pct}%`, pct >= 60 ? PALETTE.terra : PALETTE.ink, PALETTE.white, 9);
+    drawFloatingPill(ctx, p.x, p.y - p.r - 18, `${pct}%`, isHotPower ? PALETTE.terra : PALETTE.ink, PALETTE.white, 9);
     ctx.restore();
   }
 }
