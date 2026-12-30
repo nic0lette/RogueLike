@@ -32,18 +32,27 @@ export const CHIME_R = 13;
 export const PEDESTAL_R = 13;
 export const MIN_DRAG_PX = 14;
 export const MAX_DRAG_PX = 115;
-export const MIN_LAUNCH_SPEED = 220;
-export const MAX_LAUNCH_SPEED = 720;
-export const MAX_SPEED = 790;
-export const PLAYER_DRAG_BASE = 0.28;
+export const MIN_LAUNCH_SPEED = 280;
+export const MAX_LAUNCH_SPEED = 900;
+export const MAX_SPEED = 1320;
+export const PLAYER_DRAG_BASE = 0.22;
+export const SIX_POCKETS_PLAYER_DRAG = 0.29;
 export const ENEMY_DRAG_BASE = 0.24;
 export const WALL_RESTITUTION = 0.97;
-export const POWER_HIT_SPEED = 410;
+export const POWER_HIT_SPEED = 470;
+export const OVERDRIVE_HIT_SPEED = 880;
 export const BANK_POWER_MIN_SPEED = 165;
+export const CRAWL_BRAKE_BELOW = 105;
+export const CRAWL_BRAKE_DRAG_BASE = 0.03;
+export const BUMPER_KICK_MULT = 1.26;
+export const BUMPER_KICK_MIN_SPEED = 700;
+export const BUMPER_KICK_RADIAL = 135;
+export const ENEMY_BUMPER_KICK_MIN_SPEED = 280;
+export const CHIME_BOOST_FLOOR = 480;
 export const SOFT_DAMP_START = 3.2;
 export const MAX_SHOT_SECONDS = 5.0;
-export const SETTLE_SPEED = 18;
-export const SUBSTEPS = 4;
+export const SETTLE_SPEED = 26;
+export const SUBSTEPS = 6;
 export const WALL_SLAM_SPEED = 125;
 export const SPIKE_WALL_SLAM_SPEED = 100;
 export const BOSS_SPIKE_SLAM_SPEED = 90;
@@ -355,6 +364,7 @@ export type VectorEvent =
       kind: EnemyKind;
       dmg: number;
       powerHit: boolean;
+      overdrive?: boolean;
       bankShot?: boolean;
       combo: number;
       angle: number;
@@ -805,7 +815,7 @@ export class VectorSim {
   }
 
   private getPlayerDragBase(): number {
-    return this.roomArchetype === 'six_pockets' ? 0.36 : PLAYER_DRAG_BASE;
+    return this.roomArchetype === 'six_pockets' ? SIX_POCKETS_PLAYER_DRAG : PLAYER_DRAG_BASE;
   }
 
   private getEnemyDragBase(): number {
@@ -2678,8 +2688,10 @@ export class VectorSim {
     this.checkGems(p);
     this.resolveBodyVsBombs(p, 'p');
 
-    // Damping
-    const drag = Math.pow(dampBase, subDt);
+    // Damping (with crawl brake to eliminate dead slow tail rolling)
+    const preDragSpd = Math.hypot(p.vx, p.vy);
+    const effDamp = preDragSpd < CRAWL_BRAKE_BELOW ? CRAWL_BRAKE_DRAG_BASE : dampBase;
+    const drag = Math.pow(effDamp, subDt);
     p.vx *= drag;
     p.vy *= drag;
     if (Math.hypot(p.vx, p.vy) < 8) {
@@ -2757,6 +2769,17 @@ export class VectorSim {
           const rest = obs.kind === 'bumper' ? this.getBumperRestitution(this.has('PINBALL_COIL')) : 0.94;
           p.vx -= (1 + rest) * vn * nx;
           p.vy -= (1 + rest) * vn * ny;
+          if (obs.kind === 'bumper') {
+            p.vx += nx * BUMPER_KICK_RADIAL;
+            p.vy += ny * BUMPER_KICK_RADIAL;
+            const postSpd = Math.hypot(p.vx, p.vy);
+            const targetSpd = Math.max(postSpd * BUMPER_KICK_MULT, BUMPER_KICK_MIN_SPEED);
+            if (postSpd > 1e-3 && targetSpd > postSpd) {
+              const capped = Math.min(MAX_SPEED, targetSpd);
+              p.vx = (p.vx / postSpd) * capped;
+              p.vy = (p.vy / postSpd) * capped;
+            }
+          }
           this.capSpeed(p);
           obs.pulse = 1;
           this.onPlayerBumperBounce(obs.x, obs.y, nx, ny, obs.kind === 'bumper', false, obs.r, Boolean(obs.orbit));
@@ -2999,14 +3022,14 @@ export class VectorSim {
     // BUMPER_WAKE spawns temp bumper on 1st valid wall bounce (lasts 2 full future turns!)
     if (this.has('BUMPER_WAKE') && !warp && !p.bumperWakeUsed && this.obstacles.length < 11) {
       const candidates = [
+        { x: p.x + nx * 24, y: p.y + ny * 24 },
+        { x: p.x + nx * 40, y: p.y + ny * 40 },
         { x: p.x, y: p.y },
-        { x: p.x + nx * 18, y: p.y + ny * 18 },
-        { x: p.x + nx * 32, y: p.y + ny * 32 },
       ];
       for (const c of candidates) {
-        const bx = clamp(c.x, ARENA.x + 36, ARENA.right - 36);
-        const by = clamp(c.y, ARENA.y + 36, ARENA.bottom - 36);
-        if (this.clearOfGeometry(bx, by, 14, 6)) {
+        const bx = clamp(c.x, ARENA.x + 52, ARENA.right - 52);
+        const by = clamp(c.y, ARENA.y + 52, ARENA.bottom - 52);
+        if (this.clearOfGeometry(bx, by, 14, 30)) {
           p.bumperWakeUsed = true;
           const obs = this.makeObstacle('bumper', bx, by, 14, true, 3);
           this.obstacles.push(obs);
@@ -3191,6 +3214,7 @@ export class VectorSim {
     const pSpd = Math.hypot(p.vx, p.vy);
     const bankShot = p.bounces >= 1 && pSpd >= BANK_POWER_MIN_SPEED;
     const powerHit = pSpd >= POWER_HIT_SPEED || bankShot;
+    const overdrive = pSpd >= OVERDRIVE_HIT_SPEED;
     const mass = enemyMass(e.kind);
 
     // Armored Block directional front shield (bypassed by PHASE_BANK!)
@@ -3221,7 +3245,7 @@ export class VectorSim {
       }
     }
 
-    const dmg = (powerHit ? 2 : 1) + flankBonus;
+    const dmg = (powerHit ? 2 : 1) + (overdrive ? 1 : 0) + flankBonus;
     const kb = clamp(275 + pSpd * 0.56, 265, 560) * mass * (bankShot ? 1.12 : 1);
 
     // Apply player velocity change BEFORE damageEnemy() so SECOND_WIND boosts post-bounce speed!
@@ -3244,7 +3268,7 @@ export class VectorSim {
     }
 
     this.applyEnemyKnock(e, nx * kb, ny * kb);
-    this.damageEnemy(e, dmg, 'striker', 0, 0, powerHit, Math.atan2(ny, nx), bankShot);
+    this.damageEnemy(e, dmg, 'striker', 0, 0, powerHit, Math.atan2(ny, nx), bankShot, overdrive);
 
     // SPLITTER_ORBS also triggers on 1st enemy hit
     this.trySplitterOrbs(e.x, e.y, p.vx, p.vy, -nx, -ny, 2);
@@ -3708,6 +3732,14 @@ export class VectorSim {
             const rest = obs.kind === 'bumper' ? this.getEnemyBumperRestitution() : 0.78;
             e.vx -= (1 + rest) * vn * nx;
             e.vy -= (1 + rest) * vn * ny;
+            if (obs.kind === 'bumper' && ENEMY_BUMPER_KICK_MIN_SPEED > 0) {
+              const es = Math.hypot(e.vx, e.vy);
+              if (es > 1e-3 && es < ENEMY_BUMPER_KICK_MIN_SPEED) {
+                const capped = Math.min(MAX_SPEED, ENEMY_BUMPER_KICK_MIN_SPEED);
+                e.vx = (e.vx / es) * capped;
+                e.vy = (e.vy / es) * capped;
+              }
+            }
             obs.pulse = 0.85;
             if (obs.kind === 'bumper' && spd >= 95 && e.wallSlamCd <= 0) {
               e.wallSlamCd = 0.18;
@@ -3834,7 +3866,7 @@ export class VectorSim {
         const spd = Math.hypot(body.vx, body.vy);
         if (spd > 20 && spd < MAX_SPEED) {
           const boost = isPlayer
-            ? Math.min(MAX_SPEED, Math.max(spd * 1.24, 380))
+            ? Math.min(MAX_SPEED, Math.max(spd * 1.24, CHIME_BOOST_FLOOR))
             : Math.min(MAX_SPEED, spd * 1.12);
           body.vx = (body.vx / spd) * boost;
           body.vy = (body.vy / spd) * boost;
@@ -3980,7 +4012,8 @@ export class VectorSim {
     knockY: number,
     powerHit = false,
     angle = 0,
-    bankShot = false
+    bankShot = false,
+    overdrive = false
   ): void {
     if (!e.alive || e.hp <= 0 || dmg <= 0) return;
     e.hp = Math.max(0, e.hp - dmg);
@@ -4101,6 +4134,7 @@ export class VectorSim {
         kind: e.kind,
         dmg,
         powerHit,
+        overdrive,
         bankShot,
         combo: this.turnChain,
         angle,

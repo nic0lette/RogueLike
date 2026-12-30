@@ -54,7 +54,7 @@ export const VECTOR_META: GameMetadata = {
   upgradeCount: VECTOR_UPGRADES.length,
   totalStages: TOTAL_STAGES,
   legend: [
-    { shape: 'player', color: PALETTE.sage, label: 'Striker', desc: 'Fast hits (410+ px/s) and any bank shot deal 2 dmg.' },
+    { shape: 'player', color: PALETTE.sage, label: 'Striker', desc: 'Fast hits (470+ px/s) & banks deal 2 dmg; Overdrive (880+ px/s) deals 3 dmg.' },
     { shape: 'pocket', color: PALETTE.voidWell, label: 'Void Pocket', desc: 'Instant KO on non-bosses; defuses Fuse Bombs; bosses take 3 dmg + crack 1 shield.' },
     { shape: 'circle', color: PALETTE.terra, label: 'Stepper', desc: 'Advances toward you each turn. Minis appear in warm coral.' },
     { shape: 'square', color: PALETTE.stone, label: 'Block', desc: 'Armored front shield (Stage 3+) — bank to flank for bonus dmg.' },
@@ -65,7 +65,7 @@ export const VECTOR_META: GameMetadata = {
     { shape: 'hexagon', color: PALETTE.boss, label: 'Hex Core', desc: 'Rules The Hex Vault: Charge Relays, Scorched Rails, Fuse Bombs & Pillar Crash.' },
     { shape: 'circle', color: PALETTE.terraDark, label: 'Fuse Bomb', desc: 'Pocket to defuse, or bank into foes for 4 dmg (+2 splash).' },
     { shape: 'diamond', color: PALETTE.gold, label: 'Charge Relay', desc: 'Charges 1 turn, then deals 1 dmg per relay left (break all for 4 dmg + Boss stun).' },
-    { shape: 'circle', color: PALETTE.rail, label: 'Bumper', desc: 'Elastic peg; slams hurt knocked foes.' },
+    { shape: 'circle', color: PALETTE.rail, label: 'Bumper', desc: 'Pop-bumper that kicks your speed higher; slams hurt knocked foes.' },
     { shape: 'ring', color: PALETTE.sage, label: 'Chime Peg', desc: 'Pass-through bell that surges your speed & power.' },
     { shape: 'crystal', color: PALETTE.gold, label: 'Pop-Gem', desc: 'Bursts in a 74px shockwave & cracks nearby boss shields.' },
     { shape: 'bar', color: PALETTE.sageLight, label: 'Boost Lane', desc: 'Accelerates pucks and foes along arrows.' },
@@ -545,17 +545,36 @@ class VectorGame implements GamePrototype {
         }
         break;
       case 'bumper_hit':
-        sound.bounce(ev.pinball ? 6 : 2);
-        this.particles.ring(ev.x, ev.y, 10, ev.pinball ? 54 : 32, ev.pinball ? PALETTE.gold : PALETTE.terra, 0.28, 3);
+        sound.bounce(ev.pinball ? 6 : !ev.pillar && !ev.shield ? 4 : 2);
+        this.particles.ring(
+          ev.x,
+          ev.y,
+          10,
+          ev.pinball ? 54 : !ev.pillar && !ev.shield ? 40 : 32,
+          ev.pinball ? PALETTE.gold : PALETTE.terra,
+          0.28,
+          ev.pinball || (!ev.pillar && !ev.shield) ? 3.2 : 2.6
+        );
         if (ev.pinball) this.hitstop.trigger(18);
-        this.shake.trigger(ev.pinball ? 2.8 : 1.5);
+        this.shake.trigger(ev.pinball ? 2.8 : !ev.pillar && !ev.shield ? 2.1 : 1.5);
         break;
       case 'enemy_hit':
-        sound.impact((ev.powerHit ? 1.45 : 0.9) + Math.min(0.45, ev.combo * 0.05));
-        this.hitstop.trigger(ev.powerHit ? 34 : 18);
-        this.shake.trigger(ev.powerHit ? 2.8 : 1.6);
-        this.particles.burst(ev.x, ev.y, ev.powerHit ? PALETTE.gold : PALETTE.terra, ev.powerHit ? 10 : 6, 130, 3, 0.34);
-        if (ev.bankShot) {
+        sound.impact((ev.overdrive ? 1.75 : ev.powerHit ? 1.45 : 0.9) + Math.min(0.45, ev.combo * 0.05));
+        this.hitstop.trigger(ev.overdrive ? 44 : ev.powerHit ? 34 : 18);
+        this.shake.trigger(ev.overdrive ? 3.8 : ev.powerHit ? 2.8 : 1.6);
+        this.particles.burst(
+          ev.x,
+          ev.y,
+          ev.overdrive || ev.powerHit ? PALETTE.gold : PALETTE.terra,
+          ev.overdrive ? 14 : ev.powerHit ? 10 : 6,
+          ev.overdrive ? 165 : 130,
+          ev.overdrive ? 3.4 : 3,
+          0.36
+        );
+        if (ev.overdrive) {
+          this.particles.ring(ev.x, ev.y, 10, 44, PALETTE.gold, 0.3, 3.2);
+          this.floatLabel(ev.x, ev.y - 22, `OVERDRIVE -${ev.dmg}!`, PALETTE.white, 11.5, 0.74, PALETTE.terra);
+        } else if (ev.bankShot) {
           this.floatLabel(ev.x, ev.y - 20, `BANK -${ev.dmg}!`, PALETTE.white, 11, 0.68, PALETTE.gold);
         } else if (ev.powerHit) {
           this.floatLabel(ev.x, ev.y - 18, `-${ev.dmg}!`, PALETTE.terra, 13, 0.62);
