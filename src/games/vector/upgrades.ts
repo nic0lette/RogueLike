@@ -480,20 +480,21 @@ const BOSS_VAULT_SVG = (accentTint: string) => `<svg viewBox="0 0 120 82" xmlns=
   <rect x="0" y="0" width="120" height="82" fill="#EFE8DA"/>
   <rect x="6" y="6" width="108" height="70" rx="10" fill="${accentTint}" stroke="rgba(122,36,24,0.3)" stroke-width="1.2" stroke-dasharray="4 3"/>
   ${SVG_CORNER_HOLES(6)}
-  <polygon points="33,38 23,74 44,74" fill="rgba(37,122,87,0.16)"/>
-  <polygon points="87,38 76,74 97,74" fill="rgba(37,122,87,0.16)"/>
   <polygon points="60,8 71,14 71,27 60,33 49,27 49,14" fill="#7A2418" stroke="#1E242B" stroke-width="1.8"/>
   <circle cx="56" cy="20" r="2.1" fill="#FFFFFF"/>
   <circle cx="64" cy="20" r="2.1" fill="#FFFFFF"/>
-  <circle cx="33" cy="36" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
-  <circle cx="87" cy="36" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
-  <circle cx="34" cy="59" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
-  <circle cx="86" cy="59" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
-  <circle cx="17" cy="48" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
-  <circle cx="17" cy="48" r="2.4" fill="#D95D39"/>
-  <circle cx="103" cy="48" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
-  <circle cx="103" cy="48" r="2.4" fill="#D95D39"/>
-  <circle cx="60" cy="48" r="3" fill="#F2E2BA" stroke="#257A57" stroke-width="1.2" stroke-dasharray="2 2"/>
+  <circle cx="33" cy="39" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+  <circle cx="87" cy="39" r="6.8" fill="#4E5864" stroke="#1E242B" stroke-width="1.6"/>
+  <circle cx="19" cy="25" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+  <circle cx="19" cy="25" r="2.4" fill="#D95D39"/>
+  <circle cx="101" cy="25" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+  <circle cx="101" cy="25" r="2.4" fill="#D95D39"/>
+  <circle cx="21" cy="56" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+  <circle cx="21" cy="56" r="2.4" fill="#D95D39"/>
+  <circle cx="99" cy="56" r="4.8" fill="#C9BFA9" stroke="#1E242B" stroke-width="1.4"/>
+  <circle cx="99" cy="56" r="2.4" fill="#D95D39"/>
+  <circle cx="60" cy="49" r="3" fill="#F2E2BA" stroke="#257A57" stroke-width="1.2" stroke-dasharray="2 2"/>
+  <polygon points="60,34 64,38 60,42 56,38" fill="#E5A93B" stroke="#1E242B" stroke-width="1.1"/>
 </svg>`;
 
 export const VECTOR_BOSS_ROUTES: RouteOption[] = [
@@ -504,7 +505,7 @@ export const VECTOR_BOSS_ROUTES: RouteOption[] = [
     accent: 'terra',
     icon: 'pillar',
     rewardLabel: '+2 Hearts & Bombs',
-    description: 'Boss arena with 4 cover pillars to hide from Solar Nova. Enter with +2 Hearts and extra Pop-Gems.',
+    description: '2 pillars, 4 bumpers. Smash Charge Relays, return Fuse Bombs, and bait Pillar Crashes. Enter with +2 Hearts & extra Pop-Gems.',
     previewSvg: BOSS_VAULT_SVG('rgba(217,93,57,0.06)'),
   },
   {
@@ -514,7 +515,7 @@ export const VECTOR_BOSS_ROUTES: RouteOption[] = [
     accent: 'cobalt',
     icon: 'shield',
     rewardLabel: '+2 Guard & Bells',
-    description: 'Boss arena with 4 cover pillars to hide from Solar Nova. Enter with +2 Guard and extra Speed Bells.',
+    description: '2 pillars, 4 bumpers. Smash Charge Relays, return Fuse Bombs, and bait Pillar Crashes. Enter with +2 Guard & extra Speed Bells.',
     previewSvg: BOSS_VAULT_SVG('rgba(54,104,153,0.06)'),
   },
 ];

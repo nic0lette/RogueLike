@@ -50,6 +50,30 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
 
   const candidates: { angle: number; power: number }[] = [];
 
+  // Highest priority: aim straight at any alive Charge Relays (with slight offsets)
+  for (const rel of sim.relays) {
+    if (!rel.alive) continue;
+    const base = Math.atan2(rel.y - sim.player.y, rel.x - sim.player.x);
+    candidates.push(
+      { angle: base, power: 1.0 },
+      { angle: base - 0.06, power: 0.95 },
+      { angle: base + 0.06, power: 0.95 }
+    );
+  }
+
+  // Aim at Fuse Bombs with side offsets to bank them into pockets or back into enemies/boss
+  for (const b of sim.bombs) {
+    if (!b.alive) continue;
+    const base = Math.atan2(b.y - sim.player.y, b.x - sim.player.x);
+    candidates.push(
+      { angle: base, power: 0.95 },
+      { angle: base - 0.09, power: 0.92 },
+      { angle: base + 0.09, power: 0.92 },
+      { angle: base - 0.16, power: 0.88 },
+      { angle: base + 0.16, power: 0.88 }
+    );
+  }
+
   // Direct angles to every living enemy + slight side offsets for pocket/domino nudges
   for (const e of enemies) {
     const base = Math.atan2(e.y - sim.player.y, e.x - sim.player.x);
@@ -70,32 +94,18 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
     for (const ped of sim.pedestals) {
       if (ped.collected) continue;
       const base = Math.atan2(ped.y - sim.player.y, ped.x - sim.player.x);
-      candidates.push({ angle: base, power: 0.72 });
+      candidates.push({ angle: base, power: 0.78 });
     }
   }
 
-  // Focused bank-shot angle sweep
-  for (const ang of [-2.55, -2.1, -1.57, -1.04, -0.59]) {
-    candidates.push({ angle: ang, power: 0.95 });
-  }
-
-  // When Solar Nova is active, also sample lower-power shots toward cover behind pillars/blocks
-  const novaActive = enemies.some((e) => e.intent?.type === 'solar_nova');
-  if (novaActive) {
-    const boss = enemies.find((e) => e.kind === 'boss');
-    if (boss) {
-      for (const b of sim.getBossCoverBlockers()) {
-        const dx = b.x - boss.x;
-        const dy = b.y - boss.y;
-        const d = Math.hypot(dx, dy);
-        if (d < 10) continue;
-        const coverX = b.x + (dx / d) * (b.r + 36);
-        const coverY = b.y + (dy / d) * (b.r + 36);
-        const ca = Math.atan2(coverY - sim.player.y, coverX - sim.player.x);
-        const cd = Math.hypot(coverX - sim.player.x, coverY - sim.player.y);
-        candidates.push({ angle: ca, power: Math.min(0.85, Math.max(0.28, cd / 260)) });
-      }
-    }
+  // Focused bank-shot angle sweep (wider sweep when facing Armored Blocks or active Relays)
+  const hasArmored = enemies.some((e) => e.hasFrontArmor);
+  const sweep =
+    hasArmored || sim.relays.some((r) => r.alive)
+      ? [-2.85, -2.55, -2.28, -2.02, -1.57, -1.12, -0.86, -0.59, -0.29]
+      : [-2.55, -2.1, -1.57, -1.04, -0.59];
+  for (const ang of sweep) {
+    candidates.push({ angle: ang, power: 0.96 });
   }
 
   for (const cand of candidates) {
@@ -104,22 +114,40 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
     const preview = sim.previewShot(dx, dy);
 
     let score = 0;
-    if (preview.hitTarget) {
-      const target = enemies.find((e) => e.id === preview.hitTarget!.id);
-      score += 40;
-      if (preview.hitTarget.isLethal) score += 45;
-      else if (target && target.kind !== 'boss' && target.hp <= 2) score += 22;
-      if (preview.hitTarget.isBankShot) score += 16;
-      if (target && target.kind === 'sniper') score += 18;
-      if (target && target.kind === 'charger') score += 12;
-      if (target && target.kind === 'splitter') score += 10;
-      if (target && target.kind === 'boss') score += 18;
-      if (preview.bouncePoints.length > 0 && sim.has('PHASE_BANK')) score += 14;
-      if (preview.bouncePoints.length > 0 && sim.has('BANK_PULSE')) score += 12;
-      if (preview.hitTarget.phaseThrough) score += 12;
+
+    // Smash Charge Relays to break Hex Overload!
+    if (preview.relayHits.length > 0) {
+      score += preview.relayHits.length * 95;
     }
 
-    if (preview.knockback) {
+    // Play billiard Fuse Bombs (return into foes or defuse in pocket!)
+    if (preview.bombHit) {
+      if (preview.bombHit.outcome === 'enemy') score += 90;
+      else if (preview.bombHit.outcome === 'defuse') score += 68;
+      else score += 10;
+    }
+
+    if (preview.hitTarget) {
+      const target = enemies.find((e) => e.id === preview.hitTarget!.id);
+      if (preview.armorBlocked) {
+        score -= 58;
+      } else {
+        score += 40 + preview.hitTarget.predictedDmg * 8;
+        if (preview.hitTarget.isLethal) score += 45;
+        else if (target && target.kind !== 'boss' && target.hp <= 2) score += 22;
+        if (preview.hitTarget.isBankShot) score += 18;
+        if (target && target.kind === 'sniper' && !target.disrupted) score += 32;
+        if (target && target.kind === 'bomber') score += 26;
+        if (target && target.kind === 'charger') score += 14;
+        if (target && target.kind === 'splitter') score += 10;
+        if (target && target.kind === 'boss') score += 22;
+        if (preview.bouncePoints.length > 0 && sim.has('PHASE_BANK')) score += 14;
+        if (preview.bouncePoints.length > 0 && sim.has('BANK_PULSE')) score += 12;
+        if (preview.hitTarget.phaseThrough) score += 12;
+      }
+    }
+
+    if (preview.knockback && !preview.armorBlocked) {
       if (preview.knockback.outcome === 'void') score += 68;
       else if (preview.knockback.outcome === 'gem') score += 34;
       else if (preview.knockback.outcome === 'domino') score += 38;
@@ -142,11 +170,14 @@ function chooseSmartShot(sim: VectorSim): { dx: number; dy: number; power: numbe
       }
     }
 
-    // Respect enemy threat zones and reward tucking into pillar/block cover!
+    // Avoid Scorched Rails unless the payoff is huge
+    if (preview.scorchedHit) {
+      score -= 48;
+    }
+
+    // Respect obvious locked-lane charge danger (no cover-parking golf putts)
     if (preview.restInDanger) {
-      score -= novaActive ? 60 : 40;
-    } else if (preview.restInCover) {
-      score += novaActive ? 28 : 16;
+      score -= 22;
     }
 
     score += cand.power * 8;
@@ -427,52 +458,330 @@ function runInvariantChecks(): string[] {
     }
   }
 
-  // 6. SOLAR_NOVA_COVER: hiding behind a Vault pillar blocks Solar Nova (0 dmg), open ground takes 2 dmg
+  // 6. OVERLOAD_RELAYS: smashing all relays breaks Overload (4 dmg + shield crack + boss stun + 0 player dmg); leaving one deals 2 dmg
   {
     const sim = new VectorSim();
-    sim.startNewRun('INV_NOVA', false, true);
-    sim.stage = TOTAL_STAGES;
-    sim.roomArchetype = 'boss_vault';
+    sim.startNewRun('INV_RELAYS', false, true);
+    sim.stage = TOTAL_STAGES - 1;
     sim.phase = 'offer_route';
     sim.routeOptions = [
       { id: 'boss_vault_heal', title: 'Vault', tag: 'BOSS', accent: 'terra', icon: 'pillar', rewardLabel: '', description: '' },
     ];
-    sim.stage = TOTAL_STAGES - 1;
     sim.chooseRoute('boss_vault_heal');
     const boss = sim.enemies.find((e) => e.kind === 'boss')!;
-    const pillar = sim.obstacles.find((o) => o.kind === 'pillar')!;
-    // Keep only boss for isolated test
     sim.enemies = [boss];
-    sim.hp = 4;
+    sim.hp = 5;
     sim.tempShields = 0;
-    const dx = pillar.x - boss.x;
-    const dy = pillar.y - boss.y;
-    const d = Math.hypot(dx, dy);
-    // Position player tucked directly behind the pillar relative to Boss
-    sim.player.x = pillar.x + (dx / d) * (pillar.r + 24);
-    sim.player.y = pillar.y + (dy / d) * (pillar.r + 24);
     sim.bossPhaseTick = 2;
     sim.computeIntents();
-    if (!sim.isPointShieldedFromBoss(boss, sim.player.x, sim.player.y)) {
-      failures.push('INVARIANT SOLAR_NOVA_COVER: player directly behind pillar was not reported shielded');
+    if (sim.relays.length < 2) {
+      failures.push(`INVARIANT OVERLOAD_RELAYS: expected >=2 relays, got ${sim.relays.length}`);
+    } else {
+      const startHp = boss.hp;
+      // Smash all relays using player striker passes
+      sim.obstacles = [];
+      for (const rel of sim.relays) {
+        if (!rel.alive) continue;
+        sim.player.x = rel.x - 18;
+        sim.player.y = rel.y;
+        sim.phase = 'aim';
+        sim.launchShot(1, 0, 0.45);
+        for (let i = 0; i < 6 && rel.alive; i++) sim.step(1 / 60);
+      }
+      if (!boss.stunned || boss.intent?.type !== 'stunned') {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: boss was not stunned after smashing all relays (stunned=${boss.stunned}, intent=${boss.intent?.type})`);
+      }
+      if (startHp - boss.hp < 4) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: expected boss to take >=4 dmg when overload broken, took ${startHp - boss.hp}`);
+      }
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      if (sim.hp !== 5) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: broken overload still hurt player (hp=${sim.hp})`);
+      }
+      // Now test leaving a relay alive -> 2 dmg Hex Overload
+      sim.player.x = ARENA.cx;
+      sim.player.y = ARENA.bottom - 60;
+      sim.bossPhaseTick = 2;
+      sim.computeIntents();
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      if (sim.hp !== 3) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: unbroken overload expected hp=3 (2 dmg), got hp=${sim.hp}`);
+      }
     }
-    sim.phase = 'rest_settle';
-    for (let i = 0; i < 90 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
-    if (sim.hp !== 4) {
-      failures.push(`INVARIANT SOLAR_NOVA_COVER: shielded player took ${4 - sim.hp} dmg from Solar Nova`);
+  }
+
+  // 7. FUSE_BOMB_PHYSICS: pocketing defuses; hitting into enemy deals 4 dmg; ticking to 0 deals 1 player dmg
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_BOMB', false, true);
+    sim.obstacles = [];
+    sim.gems = [];
+    sim.chimes = [];
+    sim.pedestals = [];
+    const enemy = sim.livingEnemies()[0];
+    enemy.hp = 8;
+    enemy.maxHp = 8;
+    enemy.x = ARENA.cx + 100;
+    enemy.y = ARENA.cy;
+    sim.enemies = [enemy];
+    sim.hp = 5;
+    sim.tempShields = 0;
+
+    // 7a. Pocket defuse
+    const b1 = sim.spawnBomb(ARENA.x + 62, ARENA.y + 62, 2);
+    if (!b1) {
+      failures.push('INVARIANT FUSE_BOMB_PHYSICS: failed to spawn bomb 1');
+    } else {
+      b1.vx = -320;
+      b1.vy = -320;
+      b1.armed = true;
+      sim.phase = 'shot';
+      sim.player.x = ARENA.right - 40;
+      sim.player.y = ARENA.bottom - 40;
+      sim.player.vx = 0;
+      sim.player.vy = 0;
+      for (let i = 0; i < 60 && b1.alive; i++) sim.step(1 / 60);
+      if (b1.alive) {
+        failures.push('INVARIANT FUSE_BOMB_PHYSICS: bomb hurled into corner pocket was not defused');
+      }
     }
-    // Now move player into the open center and confirm Solar Nova hits for 2 dmg
+
+    // 7b. Armed bomb hits enemy for 4 dmg
+    sim.bombs = [];
+    const b2 = sim.spawnBomb(enemy.x - 42, enemy.y, 2);
+    if (b2) {
+      b2.vx = 320;
+      b2.vy = 0;
+      b2.armed = true;
+      const preHp = enemy.hp;
+      sim.phase = 'shot';
+      sim.player.vx = 0;
+      sim.player.vy = 0;
+      for (let i = 0; i < 40 && b2.alive; i++) sim.step(1 / 60);
+      if (preHp - enemy.hp !== 4) {
+        failures.push(`INVARIANT FUSE_BOMB_PHYSICS: expected 4 dmg from returned bomb, got ${preHp - enemy.hp}`);
+      }
+    }
+
+    // 7c. Fuse ticking to 0 deals 1 player dmg
+    sim.bombs = [];
+    const b3 = sim.spawnBomb(ARENA.x + 60, ARENA.cy, 1);
+    if (b3) {
+      sim.player.x = ARENA.right - 50;
+      sim.player.y = ARENA.bottom - 50;
+      sim.hp = 5;
+      sim.tempShields = 0;
+      sim.computeIntents();
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      if (sim.hp !== 4) {
+        failures.push(`INVARIANT FUSE_BOMB_PHYSICS: expected hp=4 after fuse=1 bomb explosion, got hp=${sim.hp}`);
+      }
+    }
+  }
+
+  // 8. SCORCHED_WALL: player fast hit deals 1 burn max/shot; WARP_WALLS skips side burn; enemy slam deals +2 burn
+  {
+    // 8a. Fast wall hit deals 1 burn (capped at 1 per shot)
+    const sim = new VectorSim();
+    sim.startNewRun('INV_SCORCH', false, true);
+    sim.obstacles = [];
+    sim.gems = [];
+    sim.chimes = [];
+    sim.enemies[0].x = ARENA.right - 40;
+    sim.enemies[0].y = ARENA.bottom - 40;
+    sim.enemies = [sim.enemies[0]];
+    sim.scorchedWalls = ['top'];
+    sim.hp = 5;
+    sim.tempShields = 0;
     sim.player.x = ARENA.cx;
-    sim.player.y = ARENA.bottom - 90;
-    sim.bossPhaseTick = 2;
-    sim.computeIntents();
-    if (sim.isPointShieldedFromBoss(boss, sim.player.x, sim.player.y)) {
-      failures.push('INVARIANT SOLAR_NOVA_COVER: open center player was wrongly reported shielded');
+    sim.player.y = ARENA.y + 40;
+    sim.player.vx = 0;
+    sim.player.vy = 0;
+    sim.phase = 'aim';
+    sim.launchShot(0, -1, 0.9);
+    for (let i = 0; i < 120 && phaseOf(sim) === 'shot'; i++) sim.step(1 / 60);
+    if (sim.hp !== 4) {
+      failures.push(`INVARIANT SCORCHED_WALL: expected player hp=4 after scorching top rail, got hp=${sim.hp}`);
     }
+
+    // 8b. WARP_WALLS avoids side scorched burn
+    const simW = new VectorSim();
+    simW.startNewRun('INV_SCORCH_W', false, true);
+    simW.forceAddUpgrade('WARP_WALLS');
+    simW.obstacles = [];
+    simW.gems = [];
+    simW.chimes = [];
+    simW.enemies = [simW.enemies[0]];
+    simW.enemies[0].x = ARENA.cx;
+    simW.enemies[0].y = ARENA.bottom - 40;
+    simW.scorchedWalls = ['left', 'right'];
+    simW.hp = 5;
+    simW.tempShields = 0;
+    simW.player.x = ARENA.x + 36;
+    simW.player.y = ARENA.cy;
+    simW.phase = 'aim';
+    simW.launchShot(-1, 0, 0.9);
+    for (let i = 0; i < 20 && phaseOf(simW) === 'shot'; i++) simW.step(1 / 60);
+    if (simW.hp !== 5) {
+      failures.push(`INVARIANT SCORCHED_WALL: WARP_WALLS failed to skip side scorch burn (hp=${simW.hp})`);
+    }
+
+    // 8c. Enemy slam into scorched wall deals +2 burn dmg (+1 slam = 3 total)
+    const simE = new VectorSim();
+    simE.startNewRun('INV_SCORCH_E', false, true);
+    simE.obstacles = [];
+    simE.gems = [];
+    simE.chimes = [];
+    const foe = simE.enemies[0];
+    foe.hp = 6;
+    foe.maxHp = 6;
+    foe.x = ARENA.x + foe.r + 12;
+    foe.y = ARENA.cy;
+    foe.vx = -220;
+    foe.vy = 0;
+    simE.enemies = [foe];
+    simE.scorchedWalls = ['left'];
+    simE.phase = 'shot';
+    simE.player.x = ARENA.right - 40;
+    simE.player.y = ARENA.bottom - 40;
+    simE.player.vx = 0;
+    simE.player.vy = 0;
+    for (let i = 0; i < 20; i++) simE.step(1 / 60);
+    if (6 - foe.hp < 3) {
+      failures.push(`INVARIANT SCORCHED_WALL: expected enemy to take >=3 dmg (2 burn + 1 slam), took ${6 - foe.hp}`);
+    }
+  }
+
+  // 9. BLOCK_FRONT_ARMOR: frontal hit deals 0 dmg; flank bank hit deals bonus dmg
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_ARMOR', false, true);
+    sim.stage = 3;
+    sim.obstacles = [];
+    sim.gems = [];
+    sim.chimes = [];
+    sim.enemies = [];
+    // Manually push an armored Block facing straight down (+PI/2)
+    sim.stage = 3;
+    sim.enemies = [
+      {
+        id: 901,
+        kind: 'block',
+        x: ARENA.cx,
+        y: 220,
+        vx: 0,
+        vy: 0,
+        r: 18,
+        hp: 8,
+        maxHp: 8,
+        isMini: false,
+        stunned: false,
+        disrupted: false,
+        hasFrontArmor: true,
+        armorAngle: Math.PI / 2,
+        linked: false,
+        alive: true,
+        hitFlash: 0,
+        squash: 0,
+        squashAngle: 0,
+        eyeAngle: Math.PI / 2,
+        shieldAngle: 0,
+        shieldOrbitR: 0,
+        shieldR: 0,
+        shieldBrokenTurns: [0, 0],
+        wallSlamCd: 0,
+        intent: null,
+      },
+    ];
+    const blk = sim.enemies[0];
+    // 9a. Frontal shot -> 0 dmg
+    sim.player.x = ARENA.cx;
+    sim.player.y = 300;
+    sim.phase = 'aim';
+    sim.launchShot(0, -1, 0.9);
+    for (let i = 0; i < 25 && blk.hp === 8; i++) sim.step(1 / 60);
+    if (blk.hp !== 8) {
+      failures.push(`INVARIANT BLOCK_FRONT_ARMOR: frontal hit should deal 0 dmg, dealt ${8 - blk.hp}`);
+    }
+    // 9b. Flank bank shot (1 bounce into rear/side) -> deals >= 3 dmg (2 bank + 1 flank)
+    sim.player.x = ARENA.cx - 40;
+    sim.player.y = 140;
+    sim.player.vx = 0;
+    sim.player.vy = 0;
+    sim.player.bounces = 1;
+    sim.phase = 'shot';
+    // Move directly from top edge downward with bounces=1
+    sim.player.x = blk.x;
+    sim.player.y = blk.y - 44;
+    sim.player.vx = 0;
+    sim.player.vy = 450;
+    sim.step(1 / 60);
+    for (let i = 0; i < 20 && blk.hp === 8; i++) sim.step(1 / 60);
+    if (8 - blk.hp < 3) {
+      failures.push(`INVARIANT BLOCK_FRONT_ARMOR: expected >=3 dmg on banked flank hit, got ${8 - blk.hp}`);
+    }
+  }
+
+  // 10. SNIPER_DISRUPT: hitting Sniper sets disrupted = true and deflects its laser away from the player
+  {
+    const sim = new VectorSim();
+    sim.startNewRun('INV_SNIPER', false, true);
+    sim.obstacles = [];
+    sim.gems = [];
+    sim.chimes = [];
+    sim.enemies = [
+      {
+        id: 950,
+        kind: 'sniper',
+        x: ARENA.cx,
+        y: 120,
+        vx: 0,
+        vy: 0,
+        r: 14,
+        hp: 4,
+        maxHp: 4,
+        isMini: false,
+        stunned: false,
+        disrupted: false,
+        hasFrontArmor: false,
+        armorAngle: Math.PI / 2,
+        linked: false,
+        alive: true,
+        hitFlash: 0,
+        squash: 0,
+        squashAngle: 0,
+        eyeAngle: Math.PI / 2,
+        shieldAngle: 0,
+        shieldOrbitR: 0,
+        shieldR: 0,
+        shieldBrokenTurns: [0, 0],
+        wallSlamCd: 0,
+        intent: null,
+      },
+    ];
+    const sn = sim.enemies[0];
+    sim.player.x = ARENA.cx;
+    sim.player.y = 260;
+    sim.hp = 5;
+    sim.tempShields = 0;
+    sim.computeIntents();
+    sim.phase = 'aim';
+    sim.launchShot(0, -1, 0.5);
+    for (let i = 0; i < 40 && !sn.disrupted; i++) sim.step(1 / 60);
+    if (!sn.disrupted) {
+      failures.push('INVARIANT SNIPER_DISRUPT: hitting Sniper did not set disrupted=true');
+    }
+    sim.player.vx = 0;
+    sim.player.vy = 0;
+    sn.vx = 0;
+    sn.vy = 0;
     sim.phase = 'rest_settle';
-    for (let i = 0; i < 90 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
-    if (sim.hp !== 2) {
-      failures.push(`INVARIANT SOLAR_NOVA_COVER: exposed player expected hp=2 after 2-dmg Solar Nova, got hp=${sim.hp}`);
+    for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+    if (sim.hp !== 5) {
+      failures.push(`INVARIANT SNIPER_DISRUPT: disrupted Sniper still hit player (hp=${sim.hp})`);
     }
   }
 
