@@ -115,6 +115,7 @@ class VectorGame implements GamePrototype {
   private onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
 
   private lastHudKey = '';
+  private simAccum = 0;
   private stageClearDelay = 0;
   private applyingUpgrade = false;
   private pendingUpgradeOffer: { choices: UpgradeOffer[]; subtitle?: string } | null = null;
@@ -184,6 +185,7 @@ class VectorGame implements GamePrototype {
     this.fastForward = false;
     this.ffPointerId = null;
     this.bufferedDrag = null;
+    this.simAccum = 0;
     this.mounted = false;
   }
 
@@ -196,6 +198,7 @@ class VectorGame implements GamePrototype {
     this.fastForward = false;
     this.ffPointerId = null;
     this.bufferedDrag = null;
+    this.simAccum = 0;
     this.stageClearDelay = 0;
     this.pendingUpgradeOffer = null;
     this.pendingRouteOffer = null;
@@ -229,6 +232,7 @@ class VectorGame implements GamePrototype {
     this.sim.chooseRoute(routeId);
     this.particles.clear();
     this.trails.clear();
+    this.simAccum = 0;
     this.announceStageStart(false);
     this.pushHud(true);
   }
@@ -246,6 +250,7 @@ class VectorGame implements GamePrototype {
       this.fastForward = false;
       this.ffPointerId = null;
       this.bufferedDrag = null;
+      this.simAccum = 0;
     }
   }
 
@@ -774,14 +779,28 @@ class VectorGame implements GamePrototype {
           this.flushPendingOffers();
         }
       } else if (!this.hitstop.consume(rawDt)) {
-        const activeShot = this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle';
-        if (this.fastForward && activeShot) {
-          this.sim.step(rawDt);
-          if (this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle') {
-            this.sim.step(rawDt);
+        const FIXED_DT = 1 / 60;
+        const wasActiveShot =
+          this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle';
+        this.simAccum = Math.min(this.simAccum + rawDt * (this.fastForward && wasActiveShot ? 2 : 1), FIXED_DT * 10);
+        while (this.simAccum >= FIXED_DT) {
+          this.simAccum -= FIXED_DT;
+          const freezeOrbits = this.sim.phase === 'aim' && this.dragging;
+          this.sim.step(FIXED_DT, freezeOrbits);
+          if (this.stageClearDelay > 0) {
+            this.simAccum = 0;
+            break;
           }
-        } else {
-          this.sim.step(rawDt);
+          if (this.hitstop.consume(0)) {
+            this.simAccum = Math.min(this.simAccum, FIXED_DT);
+            break;
+          }
+          const stillActiveShot =
+            this.sim.phase === 'shot' || this.sim.phase === 'boomerang' || this.sim.phase === 'rest_settle';
+          if (wasActiveShot && !stillActiveShot) {
+            this.fastForward = false;
+            break;
+          }
         }
         if (this.sim.phase !== 'shot' && this.sim.phase !== 'boomerang' && this.sim.phase !== 'rest_settle') {
           this.fastForward = false;
@@ -1885,6 +1904,22 @@ class VectorGame implements GamePrototype {
     ctx.stroke();
     ctx.restore();
 
+    // Short faded post-hit deflection stub
+    if (preview.postHitPoints.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(30, 36, 43, 0.30)';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      preview.postHitPoints.forEach((pt, i) => {
+        if (i === 0 || pt.warpResume) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // BOOMERANG_REST predicted reel-back arc
     if (preview.boomArc && preview.boomArc.length > 1) {
       ctx.save();
@@ -1941,24 +1976,28 @@ class VectorGame implements GamePrototype {
       ctx.restore();
     }
 
-    // Predicted resting spot + locked-lane danger warning (no cover/tracking badges!)
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(preview.endX, preview.endY, preview.restInDanger ? p.r + 3 : 4.5, 0, Math.PI * 2);
+    // Predicted resting spot + locked-lane danger warning (hide uncertain dot on chaotic hits!)
     if (preview.restInDanger) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(preview.endX, preview.endY, p.r + 3, 0, Math.PI * 2);
       ctx.strokeStyle = PALETTE.terra;
       ctx.lineWidth = 2.4;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
       drawFloatingPill(ctx, preview.endX, preview.endY + p.r + 14, 'DANGER', PALETTE.terra, PALETTE.white, 7.5);
-    } else {
+      ctx.restore();
+    } else if (preview.restCertain) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(preview.endX, preview.endY, 4.5, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(30, 36, 43, 0.16)';
       ctx.fill();
       ctx.strokeStyle = PALETTE.ink;
       ctx.lineWidth = 1.4;
       ctx.stroke();
+      ctx.restore();
     }
-    ctx.restore();
 
     // Bounce markers (including scorched HOT RAIL warning!)
     let drewHotLabel = false;
