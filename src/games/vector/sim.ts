@@ -458,7 +458,7 @@ function runInvariantChecks(): string[] {
     }
   }
 
-  // 6. OVERLOAD_RELAYS: smashing all relays breaks Overload (4 dmg + shield crack + boss stun + 0 player dmg); leaving one deals 2 dmg
+  // 6. OVERLOAD_RELAYS: boss drops unarmed relays in Phase 2; surviving relays arm & detonate in Phase 3 for 1 dmg each (up to 3); smashing all breaks Overload (4 dmg + shield crack + boss stun + 0 player dmg)
   {
     const sim = new VectorSim();
     sim.startNewRun('INV_RELAYS', false, true);
@@ -472,22 +472,50 @@ function runInvariantChecks(): string[] {
     sim.enemies = [boss];
     sim.hp = 5;
     sim.tempShields = 0;
-    sim.bossPhaseTick = 2;
-    sim.computeIntents();
-    if (sim.relays.length < 2) {
-      failures.push(`INVARIANT OVERLOAD_RELAYS: expected >=2 relays, got ${sim.relays.length}`);
-    } else {
-      const startHp = boss.hp;
-      // Smash all relays using player striker passes
+
+    // Helper to keep a pillar between boss and player during Phase 2 so the crimson beam misses
+    const setBeamBlocker = () => {
+      sim.obstacles = [
+        { id: 9999, kind: 'pillar', x: boss.x, y: boss.y + 80, r: 24, temp: false, ttl: 99, pulse: 0 },
+      ];
+    };
+    const smashRelays = (count: number) => {
       sim.obstacles = [];
+      let smashed = 0;
       for (const rel of sim.relays) {
-        if (!rel.alive) continue;
+        if (!rel.alive || smashed >= count) continue;
         sim.player.x = rel.x - 18;
         sim.player.y = rel.y;
         sim.phase = 'aim';
         sim.launchShot(1, 0, 0.45);
         for (let i = 0; i < 6 && rel.alive; i++) sim.step(1 / 60);
+        smashed++;
       }
+    };
+
+    // Part A: Phase 2 drops unarmed relays; breaking 1 leaves the rest armed in Phase 3 with 0 Phase 2 overload dmg
+    sim.bossPhaseTick = 1;
+    sim.computeIntents();
+    if (sim.relays.length < 2 || sim.relays.some((r) => r.armed)) {
+      failures.push(`INVARIANT OVERLOAD_RELAYS: expected >=2 unarmed relays in Phase 2, got ${sim.relays.length} (armed=${sim.relays.filter((r) => r.armed).length})`);
+    } else {
+      smashRelays(1);
+      sim.player.x = boss.x;
+      sim.player.y = ARENA.bottom - 60;
+      setBeamBlocker();
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      sim.enemies = [boss];
+      if (sim.hp !== 5) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: Phase 2 dealt premature overload/beam dmg (hp=${sim.hp})`);
+      }
+      const aliveP3 = sim.relays.filter((r) => r.alive);
+      if (boss.intent?.type !== 'overload_charge' || aliveP3.length === 0 || aliveP3.some((r) => !r.armed)) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: expected surviving relays armed in Phase 3 (intent=${boss.intent?.type}, alive=${aliveP3.length}, armed=${aliveP3.filter((r) => r.armed).length})`);
+      }
+      // Smash remaining relay(s) during Phase 3 -> boss stunned, >=4 dmg, 0 player dmg
+      const startHp = boss.hp;
+      smashRelays(aliveP3.length);
       if (!boss.stunned || boss.intent?.type !== 'stunned') {
         failures.push(`INVARIANT OVERLOAD_RELAYS: boss was not stunned after smashing all relays (stunned=${boss.stunned}, intent=${boss.intent?.type})`);
       }
@@ -499,15 +527,46 @@ function runInvariantChecks(): string[] {
       if (sim.hp !== 5) {
         failures.push(`INVARIANT OVERLOAD_RELAYS: broken overload still hurt player (hp=${sim.hp})`);
       }
-      // Now test leaving a relay alive -> 2 dmg Hex Overload
-      sim.player.x = ARENA.cx;
-      sim.player.y = ARENA.bottom - 60;
-      sim.bossPhaseTick = 2;
+
+      // Part B: 3-relay scaling damage (<= 50% boss HP): 2 left -> 2 dmg, 3 left -> 3 dmg
+      boss.hp = Math.floor(boss.maxHp * 0.4);
+      boss.stunned = false;
+      sim.enemies = [boss];
+      sim.hp = 5;
+      sim.tempShields = 0;
+      sim.bossPhaseTick = 1;
       sim.computeIntents();
+      if (sim.relays.length !== 3 || sim.relays.some((r) => r.armed)) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: expected 3 unarmed relays below 50% HP, got ${sim.relays.length}`);
+      }
+      smashRelays(1); // 2 remain
+      sim.player.x = boss.x;
+      sim.player.y = ARENA.bottom - 60;
+      setBeamBlocker();
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      sim.enemies = [boss];
       sim.phase = 'rest_settle';
       for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
       if (sim.hp !== 3) {
-        failures.push(`INVARIANT OVERLOAD_RELAYS: unbroken overload expected hp=3 (2 dmg), got hp=${sim.hp}`);
+        failures.push(`INVARIANT OVERLOAD_RELAYS: 2 surviving relays expected hp=3 (2 dmg), got hp=${sim.hp}`);
+      }
+
+      sim.enemies = [boss];
+      sim.hp = 5;
+      sim.tempShields = 0;
+      sim.bossPhaseTick = 1;
+      sim.computeIntents();
+      sim.player.x = boss.x;
+      sim.player.y = ARENA.bottom - 60;
+      setBeamBlocker();
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      sim.enemies = [boss];
+      sim.phase = 'rest_settle';
+      for (let i = 0; i < 120 && phaseOf(sim) !== 'aim'; i++) sim.step(1 / 60);
+      if (sim.hp !== 2) {
+        failures.push(`INVARIANT OVERLOAD_RELAYS: 3 surviving relays expected hp=2 (3 dmg), got hp=${sim.hp}`);
       }
     }
   }

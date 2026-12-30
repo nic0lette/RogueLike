@@ -61,7 +61,7 @@ export const VECTOR_META: GameMetadata = {
     { shape: 'star', color: PALETTE.clay, label: 'Bomber', desc: 'Tosses countdown Fuse Bombs onto the board.' },
     { shape: 'hexagon', color: PALETTE.boss, label: 'Hex Core', desc: 'Rules The Hex Vault: Charge Relays, Scorched Rails, Fuse Bombs & Pillar Crash.' },
     { shape: 'circle', color: PALETTE.terraDark, label: 'Fuse Bomb', desc: 'Pocket to defuse, or bank into foes for 4 dmg (+2 splash).' },
-    { shape: 'diamond', color: PALETTE.gold, label: 'Charge Relay', desc: 'Smash all relays to break Hex Overload (4 dmg + Boss stun).' },
+    { shape: 'diamond', color: PALETTE.gold, label: 'Charge Relay', desc: 'Charges 1 turn, then deals 1 dmg per relay left (break all for 4 dmg + Boss stun).' },
     { shape: 'circle', color: PALETTE.rail, label: 'Bumper', desc: 'Elastic peg; slams hurt knocked foes.' },
     { shape: 'ring', color: PALETTE.sage, label: 'Chime Peg', desc: 'Pass-through bell that surges your speed & power.' },
     { shape: 'crystal', color: PALETTE.gold, label: 'Pop-Gem', desc: 'Bursts in a 74px shockwave & cracks nearby boss shields.' },
@@ -1094,21 +1094,37 @@ class VectorGame implements GamePrototype {
       ctx.restore();
     }
 
-    // Charge Relays (interruptible Overload prisms!)
+    // Charge Relays (interruptible Overload prisms — 2 = charging, 1 = exploding this turn!)
     for (const rel of this.sim.relays) {
       if (!rel.alive) continue;
       const rp = 0.5 + 0.5 * Math.sin(rel.phase);
       ctx.save();
       ctx.translate(rel.x, rel.y);
       ctx.beginPath();
-      ctx.arc(0, 0, rel.r + 5 + rp * 4, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(122, 36, 24, ${0.42 + rp * 0.35})`;
-      ctx.lineWidth = 2;
+      ctx.arc(0, 0, rel.r + 5 + rp * (rel.armed ? 4 : 2.5), 0, Math.PI * 2);
+      ctx.strokeStyle = rel.armed
+        ? `rgba(122, 36, 24, ${0.45 + rp * 0.35})`
+        : `rgba(217, 155, 38, ${0.42 + rp * 0.22})`;
+      ctx.lineWidth = rel.armed ? 2.2 : 1.8;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
       drawDiamond(ctx, 0, 0, rel.r + 2, PALETTE.gold, PALETTE.ink, 2.2, 2.5);
-      drawDiamond(ctx, 0, 0, rel.r * 0.54, PALETTE.boss, PALETTE.white, 1.2, 0);
+      drawDiamond(
+        ctx,
+        0,
+        0,
+        rel.r * 0.62,
+        rel.armed ? PALETTE.boss : PALETTE.white,
+        rel.armed ? PALETTE.white : PALETTE.ochre,
+        1.1,
+        0
+      );
+      ctx.font = `900 10px ${FONT_MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = rel.armed ? PALETTE.white : PALETTE.ink;
+      ctx.fillText(rel.armed ? '1' : '2', 0, 0.5);
       ctx.restore();
     }
 
@@ -1509,6 +1525,7 @@ class VectorGame implements GamePrototype {
     if (overloadBoss) {
       const aliveRelays = this.sim.relays.filter((r) => r.alive && r.bossId === overloadBoss.id);
       if (aliveRelays.length > 0) {
+        const dmg = Math.min(3, aliveRelays.length);
         ctx.save();
         ctx.strokeStyle = `rgba(122, 36, 24, ${0.48 + pulse * 0.28})`;
         ctx.lineWidth = 2.6;
@@ -1530,11 +1547,31 @@ class VectorGame implements GamePrototype {
           ctx,
           overloadBoss.x,
           overloadBoss.y - overloadBoss.r - 16,
-          `BREAK RELAYS (${aliveRelays.length})!`,
+          `BREAK RELAYS (${aliveRelays.length}) • -${dmg} HP!`,
           PALETTE.boss,
           PALETTE.white,
           8.5
         );
+        ctx.restore();
+      }
+    }
+
+    // Subtle golden dashed tethers for newly dropped charging relays during Phase 2 scorch_barrage
+    const scorchBoss = this.sim.enemies.find((e) => e.alive && e.intent?.type === 'scorch_barrage');
+    if (scorchBoss) {
+      const chargingRelays = this.sim.relays.filter((r) => r.alive && !r.armed && r.bossId === scorchBoss.id);
+      if (chargingRelays.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(217, 155, 38, 0.36)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([5, 5]);
+        ctx.lineDashOffset = dashOffset;
+        for (const rel of chargingRelays) {
+          ctx.beginPath();
+          ctx.moveTo(rel.x, rel.y);
+          ctx.lineTo(scorchBoss.x, scorchBoss.y);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }

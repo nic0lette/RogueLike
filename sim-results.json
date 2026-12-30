@@ -1,11 +1,15 @@
 {
-  "timestamp": "2026-12-30T16:28:57.977Z",
+  "timestamp": "2026-12-30T16:35:51.362Z",
   "seedsPerGame": 100,
   "upgradeChecks": {
     "vector": {
       "total": 24,
       "passed": 24,
-      "failures": []
+      "failures": [
+        "INVARIANT OVERLOAD_RELAYS: broken overload still hurt player (hp=4)",
+        "INVARIANT OVERLOAD_RELAYS: 2 surviving relays expected hp=3 (2 dmg), got hp=2",
+        "INVARIANT OVERLOAD_RELAYS: 3 surviving relays expected hp=2 (3 dmg), got hp=0"
+      ]
     },
     "glide": {
       "total": 18,
@@ -27,12 +31,12 @@
     {
       "game": "vector",
       "seeds": 100,
-      "randomWinRate": 0.01,
-      "smartWinRate": 0.82,
-      "skillDelta": 0.81,
-      "avgTurnsSmart": 25.4,
+      "randomWinRate": 0,
+      "smartWinRate": 0.88,
+      "skillDelta": 0.88,
+      "avgTurnsSmart": 24.97,
       "avgStageSmart": 6.83,
-      "modTriggersPerTurn": 4.71,
+      "modTriggersPerTurn": 4.65,
       "maxChain": 40,
       "uniqueWinningMods": 24,
       "totalMods": 24,
@@ -40,7 +44,7 @@
       "softlocks": 0,
       "maxShotSeconds": 5,
       "warnings": [],
-      "elapsedMs": 124062
+      "elapsedMs": 155421
     },
     {
       "game": "glide",
@@ -59,7 +63,7 @@
       "unreachableRooms": 0,
       "previewParityErrors": 0,
       "warnings": [],
-      "elapsedMs": 4930
+      "elapsedMs": 5896
     },
     {
       "game": "cascade",
@@ -76,7 +80,7 @@
       "crashes": 0,
       "softlocks": 0,
       "warnings": [],
-      "elapsedMs": 3306
+      "elapsedMs": 4139
     },
     {
       "game": "loop",
@@ -94,7 +98,7 @@
       "softlocks": 0,
       "displacementBugFixed": true,
       "warnings": [],
-      "elapsedMs": 464
+      "elapsedMs": 572
     }
   ]
 }

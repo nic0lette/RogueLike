@@ -94,6 +94,7 @@ export interface ChargeRelay {
   alive: boolean;
   phase: number;
   bossId: number;
+  armed: boolean;
 }
 
 export interface OrbitSpec {
@@ -539,6 +540,7 @@ export class VectorSim {
   turnChain = 0;
   turnChimeIdx = 0;
   bossPhaseTick = 0;
+  private bossOverloadBrokenThisCycle = false;
   shotTime = 0;
   maxShotSeconds = 0;
   won = false;
@@ -834,6 +836,7 @@ export class VectorSim {
     this.pendingRepulsorBlast = false;
     this.bombs = [];
     this.relays = [];
+    this.bossOverloadBrokenThisCycle = false;
     this.scorchedWalls = [];
     this.playerScorchedThisShot = false;
     this.nextId = 1;
@@ -1113,6 +1116,7 @@ export class VectorSim {
     this.stageTurn = 0;
     this.stageCushionProcs = 0;
     this.bossPhaseTick = 0;
+    this.bossOverloadBrokenThisCycle = false;
     this.shotTime = 0;
     this.turnChain = 0;
     this.allClearTimer = -1;
@@ -1510,7 +1514,7 @@ export class VectorSim {
     return bomb;
   }
 
-  private spawnRelaysForBoss(boss: VectorEnemy, count: number): void {
+  private spawnRelaysForBoss(boss: VectorEnemy, count: number, armed = false): void {
     this.relays = this.relays.filter((r) => r.alive && r.bossId !== boss.id);
     const ox = ARENA.x;
     const oy = ARENA.y;
@@ -1530,6 +1534,7 @@ export class VectorSim {
         alive: true,
         phase: i * 1.4,
         bossId: boss.id,
+        armed,
       });
     }
   }
@@ -1551,6 +1556,9 @@ export class VectorSim {
     if (remaining === 0) {
       const boss = this.enemies.find((e) => e.alive && e.id === relay.bossId);
       if (boss) {
+        if (boss.intent?.type !== 'overload_charge') {
+          this.bossOverloadBrokenThisCycle = true;
+        }
         boss.stunned = true;
         boss.intent = { type: 'stunned', targetX: boss.x, targetY: boss.y, dirX: 0, dirY: 0 };
         this.emit({ type: 'overload_broken', x: boss.x, y: boss.y });
@@ -1653,9 +1661,9 @@ export class VectorSim {
     const py = this.player.y;
     const overtime = Math.max(0, this.stageTurn - (OVERTIME_ESCALATE_TURN - 1));
 
-    // Reset scorched rails and relays at start of turn computation; populated by active threats below
+    // Reset scorched rails at start of turn computation; preserve surviving relays while their boss lives
     this.scorchedWalls = [];
-    this.relays = [];
+    this.relays = this.relays.filter((r) => r.alive && this.enemies.some((e) => e.alive && e.id === r.bossId));
 
     // Stage 6 foreshadows Scorched Rails (1 wall per turn while enemies live)
     if (!this.isBossStage() && this.stage === 6 && this.livingEnemies().length > 0) {
@@ -1737,21 +1745,34 @@ export class VectorSim {
           dirY: n.y,
         };
       } else if (e.kind === 'boss') {
-        const cycle = this.bossPhaseTick % 3;
+        let cycle = this.bossPhaseTick % 3;
+        if (cycle === 2 && this.bossOverloadBrokenThisCycle) {
+          this.bossOverloadBrokenThisCycle = false;
+          this.bossPhaseTick++;
+          cycle = this.bossPhaseTick % 3;
+        }
         if (cycle === 2) {
-          // Phase 3: Interruptible Charge Relays — smash them all to break Hex Overload & stun Boss for 4 dmg!
-          const relayCount = e.hp <= e.maxHp * 0.5 || this.isEncore ? 3 : 2;
-          this.spawnRelaysForBoss(e, relayCount);
+          // Phase 3: Surviving relays arm & detonate unless broken (1 dmg per surviving relay; break all to stun Boss for 4 dmg!)
+          let aliveRelays = this.relays.filter((r) => r.alive && r.bossId === e.id);
+          if (aliveRelays.length === 0) {
+            const relayCount = e.hp <= e.maxHp * 0.5 || this.isEncore ? 3 : 2;
+            this.spawnRelaysForBoss(e, relayCount, true);
+            aliveRelays = this.relays.filter((r) => r.alive && r.bossId === e.id);
+          } else {
+            for (const rel of aliveRelays) rel.armed = true;
+          }
           e.intent = {
             type: 'overload_charge',
             targetX: e.x,
             targetY: e.y,
             dirX: n.x,
             dirY: n.y,
-            relayCount,
+            relayCount: aliveRelays.length,
           };
         } else if (cycle === 0) {
           // Phase 1: 1-Bounce Ricochet Charge (bait into Pillar for 4 dmg + shield crack!) + tosses Fuse Bomb
+          this.bossOverloadBrokenThisCycle = false;
+          this.relays = this.relays.filter((r) => r.bossId !== e.id);
           const dashLen = 300 + Math.min(115, overtime * 20);
           const trace = this.traceRicochetCharge(e.x, e.y, n.x, n.y, dashLen, e.id, true, e.r);
           const bombTarget =
@@ -1769,7 +1790,10 @@ export class VectorSim {
             bombTarget,
           };
         } else {
-          // Phase 2: Scorched Rails (2 hot walls) + Disruptible Crimson Beam + Summon
+          // Phase 2: Scorched Rails (2 hot walls) + Disruptible Crimson Beam + Summon + Drop charging relays for Phase 3!
+          this.bossOverloadBrokenThisCycle = false;
+          const relayCount = e.hp <= e.maxHp * 0.5 || this.isEncore ? 3 : 2;
+          this.spawnRelaysForBoss(e, relayCount, false);
           const setIdx = Math.floor(this.bossPhaseTick / 3) % 3;
           const scorchWalls: WallSide[] =
             setIdx === 0 ? ['left', 'right'] : setIdx === 1 ? ['top', 'left'] : ['top', 'right'];
@@ -4983,9 +5007,10 @@ export class VectorSim {
         act.fired = true;
         const aliveRelays = this.relays.filter((r) => r.alive && r.bossId === e.id);
         if (aliveRelays.length > 0) {
+          const dmg = Math.min(3, aliveRelays.length);
           this.relays = this.relays.filter((r) => r.bossId !== e.id);
-          this.emit({ type: 'shockwave', x: e.x, y: e.y, r: 520, color: '#7A2418', label: 'HEX OVERLOAD!' });
-          this.damagePlayer(2);
+          this.emit({ type: 'shockwave', x: e.x, y: e.y, r: 520, color: '#7A2418', label: `HEX OVERLOAD (-${dmg})!` });
+          this.damagePlayer(dmg, Math.max(2, dmg));
         }
       } else if ((intent.type === 'laser' || intent.type === 'scorch_barrage') && !act.fired && t >= 0.45) {
         act.fired = true;
@@ -5102,9 +5127,9 @@ export class VectorSim {
     }
   }
 
-  private damagePlayer(amount = 1): void {
-    // Allow up to 2 total damage per enemy_turn so multi-enemy threats matter.
-    const cap = 2;
+  private damagePlayer(amount = 1, maxCap = 2): void {
+    // Allow up to 2 total damage per enemy_turn (or 3 for an ignored 3-relay Hex Overload).
+    const cap = Math.max(2, maxCap);
     const remaining = Math.min(amount, cap - this.enemyTurnDamageDone);
     if (remaining <= 0) return;
     this.enemyTurnDamageDone += remaining;
@@ -5143,6 +5168,7 @@ export class VectorSim {
   private handleStageClear(): void {
     this.bombs = [];
     this.relays = [];
+    this.bossOverloadBrokenThisCycle = false;
     this.scorchedWalls = [];
     this.emit({ type: 'stage_clear', stage: this.stage, isEncore: this.isEncore });
     if (!this.isEncore && this.stage >= TOTAL_STAGES) {
