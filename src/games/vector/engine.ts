@@ -337,6 +337,7 @@ export interface ShotPreview {
   bankPulseMarks: { x: number; y: number; charge: number }[];
   postHitPoints: PreviewPoint[];
   restCertain: boolean;
+  movingBounceGhosts: { x: number; y: number; r: number; kind: 'bumper' | 'shield' }[];
   endX: number;
   endY: number;
   power01: number;
@@ -345,7 +346,7 @@ export interface ShotPreview {
 export type VectorEvent =
   | { type: 'launch'; x: number; y: number; angle: number; power: number }
   | { type: 'wall_bounce'; x: number; y: number; speed: number; warp: boolean }
-  | { type: 'bumper_hit'; x: number; y: number; pinball: boolean; shield?: boolean }
+  | { type: 'bumper_hit'; x: number; y: number; pinball: boolean; shield?: boolean; pillar?: boolean; r?: number; moving?: boolean }
   | {
       type: 'enemy_hit';
       x: number;
@@ -357,6 +358,7 @@ export type VectorEvent =
       bankShot?: boolean;
       combo: number;
       angle: number;
+      source?: string;
     }
   | { type: 'enemy_ko'; x: number; y: number; enemyId: number; kind: EnemyKind; source: string; combo: number; isVoid: boolean }
   | { type: 'domino_hit'; x: number; y: number; fused: boolean }
@@ -382,7 +384,7 @@ export type VectorEvent =
   | { type: 'relay_break'; x: number; y: number; remaining: number }
   | { type: 'overload_broken'; x: number; y: number }
   | { type: 'scorch_burn'; x: number; y: number; isPlayer: boolean }
-  | { type: 'armor_block'; x: number; y: number }
+  | { type: 'armor_block'; x: number; y: number; enemyId?: number }
   | { type: 'flank_hit'; x: number; y: number }
   | { type: 'sniper_disrupt'; x: number; y: number };
 
@@ -606,9 +608,71 @@ export class VectorSim {
   stats: VectorStats = this.freshStats();
   private opts: VectorSimOptions;
 
-  constructor(opts: VectorSimOptions = {}) {
+  constructor(opts: VectorSimOptions = {}, skipInit = false) {
     this.opts = opts;
-    this.startNewRun('VEC001', false);
+    if (!skipInit) {
+      this.startNewRun('VEC001', false);
+    }
+  }
+
+  private cloneForPreview(onEvent: (ev: VectorEvent) => void): VectorSim {
+    const c = new VectorSim({ onEvent }, true);
+    c.seedCode = this.seedCode;
+    c.rng = this.rng;
+    c.phase = 'aim';
+    c.stage = this.stage;
+    c.isEncore = this.isEncore;
+    c.cozy = this.cozy;
+    c.roomArchetype = this.roomArchetype;
+    c.starterModId = this.starterModId;
+    c.bonusChime = this.bonusChime;
+    c.bonusGem = this.bonusGem;
+    c.hp = this.hp;
+    c.maxHp = this.maxHp;
+    c.tempShields = this.tempShields;
+    c.stageCushionProcs = this.stageCushionProcs;
+    c.upgrades = this.upgrades;
+    c.upgradeSet = this.upgradeSet;
+    c.draftOptions = [];
+    c.routeOptions = [];
+    c.turns = this.turns;
+    c.stageTurn = this.stageTurn;
+    c.turnChain = 0;
+    c.turnChimeIdx = 0;
+    c.bossPhaseTick = this.bossPhaseTick;
+    c.bossOverloadBrokenThisCycle = this.bossOverloadBrokenThisCycle;
+    c.shotTime = 0;
+    c.maxShotSeconds = 0;
+    c.won = false;
+    c.time = this.time;
+    c.player = { ...this.player };
+    c.startPos = { ...this.startPos };
+    c.orbs = [];
+    c.echoOrigin = { ...this.echoOrigin };
+    c.echoSpawnDelay = -1;
+    c.pockets = this.pockets;
+    c.obstacles = this.obstacles.map((o) => (o.orbit ? { ...o, orbit: { ...o.orbit } } : { ...o }));
+    c.chimes = this.chimes.map((ch) => (ch.orbit ? { ...ch, orbit: { ...ch.orbit } } : { ...ch }));
+    c.boostLanes = this.boostLanes;
+    c.pedestals = this.pedestals.map((ped) => ({ ...ped }));
+    c.gems = this.gems.map((g) => ({ ...g }));
+    c.bombs = this.bombs.map((b) => ({ ...b }));
+    c.relays = this.relays.map((rel) => ({ ...rel }));
+    c.scorchedWalls = this.scorchedWalls;
+    c.embers = this.embers.map((em) => ({ ...em }));
+    c.gravityWells = this.gravityWells.map((w) => ({ ...w }));
+    c.enemies = this.enemies.map((e) => ({
+      ...e,
+      shieldBrokenTurns: [e.shieldBrokenTurns[0], e.shieldBrokenTurns[1]] as [number, number],
+    }));
+    c.wakeLines = [];
+    c.playerScorchedThisShot = false;
+    c.orbiterAngle = this.orbiterAngle;
+    c.nextId = this.nextId;
+    c.enemyBombIds = [];
+    c.enemyActions = [];
+    c.pendingMinis = [];
+    return c;
   }
 
   private freshStats(): VectorStats {
@@ -1824,570 +1888,429 @@ export class VectorSim {
   }
 
   /**
-   * True-physics preview using the exact same substepped drag, restitution, boost lanes,
-   * pocket lip bounces, chimes, boss shields, WARP_WALLS, PHASE_BANK, Pop-Gems,
-   * Guard Pedestals, Boomerang arc, knockback simulation, and rest-position danger check.
+   * Exact shadow-clone preview: dry-runs the live physics engine (substeps, drag,
+   * bumpers, boss shields, Spinning Ring, Pop-Gems, Fuse Bombs, Relays, and all 24 mods)
+   * on an isolated copy of the board so the aim line never lies.
    */
   previewShot(dx: number, dy: number): ShotPreview {
     const dragLen = Math.hypot(dx, dy);
-    const n = normalize(dx, dy);
     const power01 = clamp(dragLen / MAX_DRAG_PX, 0.12, 1);
-    const startSpeed = lerp(MIN_LAUNCH_SPEED, MAX_LAUNCH_SPEED, power01);
 
-    let x = this.player.x;
-    let y = this.player.y;
-    let vx = n.x * startSpeed;
-    let vy = n.y * startSpeed;
-    const r = this.player.r;
-    const dt = 1 / 60;
-    const previewSubsteps = SUBSTEPS;
-    const subDt = dt / previewSubsteps;
-
-    const hasWarp = this.has('WARP_WALLS');
-    const hasPhase = this.has('PHASE_BANK');
-    const hasPinball = this.has('PINBALL_COIL');
-    const hasMag = this.has('MAGNETIC_REST');
-    const hasRep = this.has('REPULSOR_HALO');
-    const hasBumperWake = this.has('BUMPER_WAKE');
-    const hasBankPulse = this.has('BANK_PULSE');
-    const hasBoom = this.has('BOOMERANG_REST');
-
-    const points: PreviewPoint[] = [{ x, y }];
+    const points: PreviewPoint[] = [{ x: this.player.x, y: this.player.y }];
     const postHitPoints: PreviewPoint[] = [];
     const bouncePoints: ShotPreview['bouncePoints'] = [];
-    const bankPulseMarks: ShotPreview['bankPulseMarks'] = [];
+    const movingBounceGhosts: ShotPreview['movingBounceGhosts'] = [];
     const gemHits: ShotPreview['gemHits'] = [];
     const relayHits: ShotPreview['relayHits'] = [];
-    const gemSeen = new Set<number>();
-    const relaySeen = new Set<number>();
-    const chimeCds = new Map<number, number>();
-    const postHitEnemyCds = new Map<number, number>();
-    let bombHit: ShotPreview['bombHit'] = null;
-    let scorchedHit = false;
-    let armorBlocked = false;
-    let pedestalHit = false;
-    let firstWallBounce: { x: number; y: number } | null = null;
-    let hitTarget: ShotPreview['hitTarget'] = null;
-    let knockback: ShotPreview['knockback'] = null;
-    let bounces = 0;
-    let pulseCharge = 0;
-    let warps = 0;
-    let tElapsed = 0;
+    const bankPulseMarks: ShotPreview['bankPulseMarks'] = [];
+    const st: {
+      mirrorPoints: PreviewPoint[] | null;
+      hitTarget: ShotPreview['hitTarget'];
+      bombHit: ShotPreview['bombHit'];
+      boomArc: ShotPreview['boomArc'];
+      ghostBumper: ShotPreview['ghostBumper'];
+      scorchedHit: boolean;
+      armorBlocked: boolean;
+      pedestalHit: boolean;
+      pendingScorchBounce: boolean;
+      trackedBombId: number;
+      kbEnemyId: number;
+      kbStartX: number;
+      kbStartY: number;
+      kbDx: number;
+      kbDy: number;
+      kbOutcome: 'void' | 'domino' | 'gem' | 'slam' | 'open';
+      kbDone: boolean;
+    } = {
+      mirrorPoints: null,
+      hitTarget: null,
+      bombHit: null,
+      boomArc: null,
+      ghostBumper: null,
+      scorchedHit: false,
+      armorBlocked: false,
+      pedestalHit: false,
+      pendingScorchBounce: false,
+      trackedBombId: -1,
+      kbEnemyId: -1,
+      kbStartX: 0,
+      kbStartY: 0,
+      kbDx: 0,
+      kbDy: 0,
+      kbOutcome: 'open',
+      kbDone: false,
+    };
+
     let postHitFrames = 0;
+    let preStepVx = 0;
+    let preStepVy = 0;
+    let bombFrames = 0;
+    let kbDist = 0;
+    let kbFrames = 0;
+    let kbPath: { x: number; y: number }[] = [];
 
-    // Collect boss shield snapshots (live intact shields at current angle)
-    const shields: { x: number; y: number; r: number }[] = [];
-    for (const e of this.enemies) {
-      if (!e.alive || e.kind !== 'boss') continue;
-      for (const sh of this.getBossShieldPositions(e)) {
-        shields.push({ x: sh.x, y: sh.y, r: sh.r });
-      }
-    }
-
-    const maxFrames = 240;
-    for (let i = 0; i < maxFrames; i++) {
-      tElapsed += dt;
-      const dampBase = tElapsed > SOFT_DAMP_START ? 0.06 : this.getPlayerDragBase();
-
-      let stopAfterFrame = false;
-      for (let s = 0; s < previewSubsteps; s++) {
-        for (const [k, v] of chimeCds) {
-          if (v - subDt <= 0) chimeCds.delete(k);
-          else chimeCds.set(k, v - subDt);
-        }
-        for (const [k, v] of postHitEnemyCds) {
-          if (v - subDt <= 0) postHitEnemyCds.delete(k);
-          else postHitEnemyCds.set(k, v - subDt);
-        }
-
-        // Boost lanes
-        const pBoost = 980 * this.getBoostAccelMult() * subDt;
-        for (const lane of this.boostLanes) {
-          if (pointInBoostLane(x, y, lane, 4)) {
-            vx += lane.dirX * pBoost;
-            vy += lane.dirY * pBoost;
-            const spd = Math.hypot(vx, vy);
-            if (spd > MAX_SPEED) {
-              vx = (vx / spd) * MAX_SPEED;
-              vy = (vy / spd) * MAX_SPEED;
+    const c = this.cloneForPreview((ev) => {
+      switch (ev.type) {
+        case 'scorch_burn':
+          if (ev.isPlayer) {
+            st.scorchedHit = true;
+            st.pendingScorchBounce = true;
+          }
+          break;
+        case 'wall_bounce':
+          if (ev.warp) {
+            const entryX = ev.x > ARENA.cx ? ARENA.x : ARENA.right;
+            if (!st.hitTarget) {
+              points.push({ x: entryX, y: ev.y, warpBreak: true });
+              points.push({ x: ev.x, y: ev.y, warpResume: true });
+              bouncePoints.push({ x: ev.x, y: ev.y, kind: 'warp' });
+            } else if (!st.hitTarget.phaseThrough && postHitFrames <= 18) {
+              postHitPoints.push({ x: entryX, y: ev.y, warpBreak: true });
+              postHitPoints.push({ x: ev.x, y: ev.y, warpResume: true });
+            }
+          } else {
+            const kind = st.pendingScorchBounce ? 'scorch' : 'wall';
+            st.pendingScorchBounce = false;
+            if (!st.hitTarget) {
+              points.push({ x: c.player.x, y: c.player.y });
+              bouncePoints.push({ x: c.player.x, y: c.player.y, kind });
+            } else if (!st.hitTarget.phaseThrough && postHitFrames <= 18) {
+              postHitPoints.push({ x: c.player.x, y: c.player.y });
             }
           }
+          break;
+        case 'bumper_hit': {
+          const kind = ev.shield ? 'shield' : ev.pillar ? 'pillar' : 'bumper';
+          if (!st.hitTarget) {
+            points.push({ x: c.player.x, y: c.player.y });
+            bouncePoints.push({ x: c.player.x, y: c.player.y, kind });
+            if (ev.moving && ev.r) {
+              movingBounceGhosts.push({ x: ev.x, y: ev.y, r: ev.r, kind: ev.shield ? 'shield' : 'bumper' });
+            }
+          } else if (!st.hitTarget.phaseThrough && postHitFrames <= 18) {
+            postHitPoints.push({ x: c.player.x, y: c.player.y });
+          }
+          break;
         }
-
-        x += vx * subDt;
-        y += vy * subDt;
-
-        // Chime speed refresh
-        for (const ch of this.chimes) {
-          if (chimeCds.has(ch.id)) continue;
-          if (dist(x, y, ch.x, ch.y) < r + ch.r) {
-            chimeCds.set(ch.id, 0.34);
-            const spd = Math.hypot(vx, vy);
-            if (spd > 20 && spd < MAX_SPEED) {
-              const boost = Math.min(MAX_SPEED, Math.max(spd * 1.24, 380));
-              vx = (vx / spd) * boost;
-              vy = (vy / spd) * boost;
+        case 'mod_trigger':
+          if (ev.modId === 'BUMPER_WAKE' && !st.ghostBumper) {
+            st.ghostBumper = { x: ev.x, y: ev.y, r: 14 };
+          } else if (ev.modId === 'BANK_PULSE' && !st.hitTarget && ev.label.startsWith('PULSE +')) {
+            bankPulseMarks.push({ x: c.player.x, y: c.player.y, charge: c.player.bankPulseCharge });
+          }
+          break;
+        case 'gem_pop':
+          gemHits.push({ x: ev.x, y: ev.y, r: 74 });
+          if (st.kbEnemyId !== -1 && st.kbOutcome === 'open') {
+            const ke = c.enemies.find((en) => en.id === st.kbEnemyId);
+            if (ke && dist(ke.x, ke.y, ev.x, ev.y) <= 74 + ke.r) {
+              st.kbOutcome = 'gem';
+              kbPath.push({ x: ev.x, y: ev.y });
+              st.kbDone = true;
             }
           }
-        }
-
-        // Charge Relays (match physics: pass-through + speed surge!)
-        for (const rel of this.relays) {
-          if (rel.alive && !relaySeen.has(rel.id) && dist(x, y, rel.x, rel.y) < r + rel.r) {
-            relaySeen.add(rel.id);
-            relayHits.push({ x: rel.x, y: rel.y, r: rel.r });
-            const spd = Math.hypot(vx, vy);
-            if (spd > 20) {
-              const boost = Math.min(MAX_SPEED, Math.max(spd * 1.18, 420));
-              vx = (vx / spd) * boost;
-              vy = (vy / spd) * boost;
+          break;
+        case 'relay_break':
+          relayHits.push({ x: ev.x, y: ev.y, r: RELAY_R });
+          break;
+        case 'pedestal_hit':
+          st.pedestalHit = true;
+          break;
+        case 'bomb_hit':
+          if (!st.bombHit) {
+            let bestBomb: FuseBomb | null = null;
+            let bestD = Infinity;
+            for (const b of c.bombs) {
+              if (!b.alive) continue;
+              const d = dist(b.x, b.y, ev.x, ev.y);
+              if (d < bestD) {
+                bestD = d;
+                bestBomb = b;
+              }
             }
-          }
-        }
-
-        // Pedestal & Gem detection (only record before stopping too far post-hit)
-        if (!hitTarget || postHitFrames < 30) {
-          for (const ped of this.pedestals) {
-            if (!ped.collected && dist(x, y, ped.x, ped.y) < r + ped.r + 3) {
-              pedestalHit = true;
-            }
-          }
-          for (const g of this.gems) {
-            if (g.alive && !gemSeen.has(g.id) && dist(x, y, g.x, g.y) < r + g.r) {
-              gemSeen.add(g.id);
-              gemHits.push({ x: g.x, y: g.y, r: 74 });
-            }
-          }
-        }
-
-        // Fuse Bomb billiard strike preview
-        if (!bombHit && !hitTarget) {
-          for (const b of this.bombs) {
-            if (!b.alive) continue;
-            const bdx = b.x - x;
-            const bdy = b.y - y;
-            const bd = Math.hypot(bdx, bdy);
-            if (bd < r + b.r && bd > 1e-4) {
-              const bnx = bdx / bd;
-              const bny = bdy / bd;
-              const impactSpeed = Math.hypot(vx, vy);
-              const kbSpeed = clamp(290 + impactSpeed * 0.62, 290, 620);
-              const bSim = this.predictBombOutcome(b, bnx * kbSpeed, bny * kbSpeed);
-              bombHit = {
-                id: b.id,
-                x: b.x,
-                y: b.y,
-                path: bSim.path,
-                outcome: bSim.outcome,
+            if (bestBomb) {
+              st.trackedBombId = bestBomb.id;
+              st.bombHit = {
+                id: bestBomb.id,
+                x: bestBomb.x,
+                y: bestBomb.y,
+                path: [{ x: bestBomb.x, y: bestBomb.y }],
+                outcome: 'open',
               };
-              const ov = r + b.r - bd;
-              x -= bnx * ov * 0.55;
-              y -= bny * ov * 0.55;
-              const vn = vx * bnx + vy * bny;
-              if (vn > 0) {
-                vx -= 1.55 * vn * bnx;
-                vy -= 1.55 * vn * bny;
-              }
-              points.push({ x, y });
-              break;
             }
           }
-        }
-
-        // Drag
-        const drag = Math.pow(dampBase, subDt);
-        vx *= drag;
-        vy *= drag;
-        if (Math.hypot(vx, vy) < 8) {
-          vx = 0;
-          vy = 0;
-        }
-
-        // Void pocket lip bounce (matches player physics, including interior pits!)
-        const pBody = { x, y, vx, vy, r };
-        this.bounceOffPockets(pBody);
-        x = pBody.x;
-        y = pBody.y;
-        vx = pBody.vx;
-        vy = pBody.vy;
-
-        // Walls & WARP_WALLS & Scorched Rails
-        const preWallSpd = Math.hypot(vx, vy);
-        let bounced = false;
-        let wasWarp = false;
-        let wallSideHit: WallSide | null = null;
-        const minX = ARENA.x + r;
-        const maxX = ARENA.right - r;
-        const minY = ARENA.y + r;
-        const maxY = ARENA.bottom - r;
-
-        if (hasWarp && warps < MAX_PORTAL_WARPS) {
-          if (x < ARENA.x - 1) {
-            if (!hitTarget) points.push({ x: ARENA.x, y, warpBreak: true });
-            else if (!hitTarget.phaseThrough && postHitFrames <= 18) postHitPoints.push({ x: ARENA.x, y, warpBreak: true });
-            x = ARENA.right - 3;
-            if (!hitTarget) points.push({ x, y, warpResume: true });
-            else if (!hitTarget.phaseThrough && postHitFrames <= 18) postHitPoints.push({ x, y, warpResume: true });
-            warps++;
-            bounced = true;
-            wasWarp = true;
-          } else if (x > ARENA.right + 1) {
-            if (!hitTarget) points.push({ x: ARENA.right, y, warpBreak: true });
-            else if (!hitTarget.phaseThrough && postHitFrames <= 18) postHitPoints.push({ x: ARENA.right, y, warpBreak: true });
-            x = ARENA.x + 3;
-            if (!hitTarget) points.push({ x, y, warpResume: true });
-            else if (!hitTarget.phaseThrough && postHitFrames <= 18) postHitPoints.push({ x, y, warpResume: true });
-            warps++;
-            bounced = true;
-            wasWarp = true;
+          if (!st.hitTarget) {
+            points.push({ x: c.player.x, y: c.player.y });
           }
-        } else {
-          if (x < minX) {
-            x = minX;
-            vx = Math.abs(vx) * WALL_RESTITUTION;
-            bounced = true;
-            wallSideHit = 'left';
-          } else if (x > maxX) {
-            x = maxX;
-            vx = -Math.abs(vx) * WALL_RESTITUTION;
-            bounced = true;
-            wallSideHit = 'right';
+          break;
+        case 'bomb_defuse':
+          if (st.bombHit && st.trackedBombId !== -1 && !c.bombs.find((b) => b.id === st.trackedBombId)?.alive) {
+            st.bombHit.path.push({ x: ev.x, y: ev.y });
+            st.bombHit.outcome = 'defuse';
+            st.trackedBombId = -1;
           }
-        }
-        if (y < minY) {
-          y = minY;
-          vy = Math.abs(vy) * WALL_RESTITUTION;
-          bounced = true;
-          wallSideHit = 'top';
-        } else if (y > maxY) {
-          y = maxY;
-          vy = -Math.abs(vy) * WALL_RESTITUTION;
-          bounced = true;
-          wallSideHit = 'bottom';
-        }
-
-        if (bounced) {
-          const isScorch =
-            !wasWarp &&
-            wallSideHit !== null &&
-            this.scorchedWalls.includes(wallSideHit) &&
-            preWallSpd >= 150;
-          if (isScorch && !hitTarget) scorchedHit = true;
-
-          bounces++;
-          if (!wasWarp && !firstWallBounce) firstWallBounce = { x, y };
-          if (!hitTarget) {
-            bouncePoints.push({ x, y, kind: wasWarp ? 'warp' : isScorch ? 'scorch' : 'wall' });
-            if (hasBankPulse && pulseCharge < 3) {
-              pulseCharge++;
-              bankPulseMarks.push({ x, y, charge: pulseCharge });
-            }
-            if (!wasWarp) points.push({ x, y });
-          } else if (!hitTarget.phaseThrough && !wasWarp && postHitFrames <= 18) {
-            postHitPoints.push({ x, y });
+          break;
+        case 'bomb_explode':
+          if (
+            st.bombHit &&
+            st.trackedBombId !== -1 &&
+            !ev.hitPlayer &&
+            !c.bombs.find((b) => b.id === st.trackedBombId)?.alive
+          ) {
+            st.bombHit.path.push({ x: ev.x, y: ev.y });
+            st.bombHit.outcome = 'enemy';
+            st.trackedBombId = -1;
           }
-        }
-
-        // Obstacles (bumpers & pillars)
-        for (const obs of this.obstacles) {
-          const odx = x - obs.x;
-          const ody = y - obs.y;
-          const od = Math.hypot(odx, ody);
-          if (od < r + obs.r && od > 1e-4) {
-            const onx = odx / od;
-            const ony = ody / od;
-            x = obs.x + onx * (r + obs.r + 0.5);
-            y = obs.y + ony * (r + obs.r + 0.5);
-            const vn = vx * onx + vy * ony;
-            if (vn < 0) {
-              const rest = obs.kind === 'bumper' ? this.getBumperRestitution(hasPinball) : 0.94;
-              vx -= (1 + rest) * vn * onx;
-              vy -= (1 + rest) * vn * ony;
-              if (obs.kind === 'bumper' && hasPinball) {
-                const spd = Math.hypot(vx, vy);
-                const boosted = Math.min(MAX_SPEED, Math.max(spd * 1.1, 440));
-                if (spd > 1e-3) {
-                  vx = (vx / spd) * boosted;
-                  vy = (vy / spd) * boosted;
-                }
-              } else {
-                const spd = Math.hypot(vx, vy);
-                if (spd > MAX_SPEED) {
-                  vx = (vx / spd) * MAX_SPEED;
-                  vy = (vy / spd) * MAX_SPEED;
-                }
-              }
-              bounces++;
-              if (!hitTarget) {
-                bouncePoints.push({ x, y, kind: obs.kind });
-                if (hasBankPulse && pulseCharge < 3) {
-                  pulseCharge++;
-                  bankPulseMarks.push({ x, y, charge: pulseCharge });
-                }
-                points.push({ x, y });
-              } else if (!hitTarget.phaseThrough && postHitFrames <= 18) {
-                postHitPoints.push({ x, y });
-              }
-            }
-          }
-        }
-
-        // Boss orbiting shields (current snapshot)
-        for (const sh of shields) {
-          const sdx = x - sh.x;
-          const sdy = y - sh.y;
-          const sd = Math.hypot(sdx, sdy);
-          if (sd < r + sh.r && sd > 1e-4) {
-            const snx = sdx / sd;
-            const sny = sdy / sd;
-            x = sh.x + snx * (r + sh.r + 0.6);
-            y = sh.y + sny * (r + sh.r + 0.6);
-            const vn = vx * snx + vy * sny;
-            if (vn < 0) {
-              vx -= 2.04 * vn * snx;
-              vy -= 2.04 * vn * sny;
-              const spd = Math.hypot(vx, vy);
-              if (spd > MAX_SPEED) {
-                vx = (vx / spd) * MAX_SPEED;
-                vy = (vy / spd) * MAX_SPEED;
-              }
-              bounces++;
-              if (!hitTarget) {
-                bouncePoints.push({ x, y, kind: 'shield' });
-                points.push({ x, y });
-              } else if (!hitTarget.phaseThrough && postHitFrames <= 18) {
-                postHitPoints.push({ x, y });
-              }
-            }
-          }
-        }
-
-        // First enemy hit prediction + lightweight post-hit secondary deflections
-        if (!hitTarget) {
-          for (const e of this.enemies) {
-            if (!e.alive || e.hp <= 0) continue;
-            const edx = e.x - x;
-            const edy = e.y - y;
-            const ed = Math.hypot(edx, edy);
-            if (ed < r + e.r && ed > 1e-4) {
-              const knx = edx / ed;
-              const kny = edy / ed;
-              const impactSpeed = Math.hypot(vx, vy);
-              const isBankShot = bounces >= 1 && impactSpeed >= BANK_POWER_MIN_SPEED;
-              const isPower = impactSpeed >= POWER_HIT_SPEED || isBankShot;
-              const phaseThrough = hasPhase && bounces >= 1;
-
-              // Check Armored Block frontal shield
-              let blockedByArmor = false;
-              let flankBonus = 0;
-              if (e.hasFrontArmor && !phaseThrough) {
-                const hitAngle = Math.atan2(y - e.y, x - e.x);
-                const diff = Math.abs(wrapAngle(hitAngle - e.armorAngle));
-                if (diff <= 1.0) {
-                  blockedByArmor = true;
-                  armorBlocked = true;
-                } else if (bounces >= 1) {
-                  flankBonus = 1;
-                }
-              }
-
-              const pulseBonusDmg =
-                hasBankPulse && pulseCharge > 0 && !blockedByArmor ? (pulseCharge >= 3 ? 2 : 1) : 0;
-              const predictedDmg = blockedByArmor ? 0 : (isPower ? 2 : 1) + flankBonus + pulseBonusDmg;
-              const mass = enemyMass(e.kind);
-              const baseKb =
-                clamp(275 + impactSpeed * 0.56, 265, 560) *
-                mass *
-                (isBankShot ? 1.12 : 1) *
-                (blockedByArmor ? 0.22 : 1);
-              const pulseKb =
-                hasBankPulse && pulseCharge > 0 && !blockedByArmor ? (90 + pulseCharge * 25) * mass : 0;
-              const kbSpeed = baseKb + pulseKb;
-              const ov = r + e.r - ed;
-              const separatedEnemy = phaseThrough
-                ? e
-                : { ...e, x: e.x + knx * ov * 0.38, y: e.y + kny * ov * 0.38 };
-              const diesOnImpact = !blockedByArmor && e.hp <= predictedDmg;
-              const kbSim = diesOnImpact ? null : this.predictKnockOutcome(separatedEnemy, knx * kbSpeed, kny * kbSpeed);
-              const isLethal = !blockedByArmor && (diesOnImpact || (e.kind !== 'boss' && kbSim?.outcome === 'void'));
-
-              hitTarget = {
+          break;
+        case 'armor_block':
+          if (!st.hitTarget && ev.enemyId !== undefined) {
+            const e = c.enemies.find((en) => en.id === ev.enemyId);
+            if (e) {
+              st.armorBlocked = true;
+              st.hitTarget = {
                 id: e.id,
                 x: e.x,
                 y: e.y,
                 r: e.r,
                 kind: e.kind,
-                phaseThrough,
-                predictedDmg,
-                isLethal,
-                isBankShot,
-                impactSpeed,
+                phaseThrough: false,
+                predictedDmg: 0,
+                isLethal: false,
+                isBankShot: false,
+                impactSpeed: Math.hypot(preStepVx, preStepVy),
               };
-              knockback = kbSim
-                ? {
-                    x: e.x,
-                    y: e.y,
-                    dx: knx,
-                    dy: kny,
-                    len: Math.round(kbSim.dist),
-                    path: kbSim.path,
-                    outcome: kbSim.outcome,
-                  }
-                : null;
-              points.push({ x, y });
-
-              // Simulate bounce for accurate post-hit rest position (unless phasing through)
-              if (phaseThrough) {
-                const spd = Math.min(MAX_SPEED, impactSpeed * 1.1);
-                if (impactSpeed > 1e-3) {
-                  vx = (vx / impactSpeed) * spd;
-                  vy = (vy / impactSpeed) * spd;
-                }
-              } else {
-                x -= knx * ov * 0.62;
-                y -= kny * ov * 0.62;
-                const vn = vx * knx + vy * kny;
-                if (vn > 0) {
-                  const bounceRest = blockedByArmor ? 1.15 : e.kind === 'block' ? 1.08 : 0.88;
-                  vx -= (1 + bounceRest * 0.68) * vn * knx;
-                  vy -= (1 + bounceRest * 0.68) * vn * kny;
-                }
-                postHitPoints.push({ x, y });
-                postHitEnemyCds.set(e.id, 0.11);
-              }
-              break;
+              st.kbEnemyId = e.id;
+              st.kbStartX = e.x;
+              st.kbStartY = e.y;
+              kbPath = [{ x: e.x, y: e.y }];
+              const kn = normalize(e.vx, e.vy);
+              st.kbDx = kn.x;
+              st.kbDy = kn.y;
+              points.push({ x: c.player.x, y: c.player.y });
+              postHitPoints.push({ x: c.player.x, y: c.player.y });
             }
           }
-        } else if (!hitTarget.phaseThrough) {
-          for (const e of this.enemies) {
-            if (!e.alive || e.hp <= 0 || e.id === hitTarget.id || postHitEnemyCds.has(e.id)) continue;
-            const edx = e.x - x;
-            const edy = e.y - y;
-            const ed = Math.hypot(edx, edy);
-            if (ed < r + e.r && ed > 1e-4) {
-              const knx = edx / ed;
-              const kny = edy / ed;
-              const ov = r + e.r - ed;
-              let blockedByArmor = false;
-              if (e.hasFrontArmor && !(hasPhase && bounces >= 1)) {
-                const hitAngle = Math.atan2(y - e.y, x - e.x);
-                if (Math.abs(wrapAngle(hitAngle - e.armorAngle)) <= 1.0) {
-                  blockedByArmor = true;
-                }
+          break;
+        case 'enemy_hit':
+        case 'enemy_ko': {
+          if (!st.hitTarget && ev.source === 'striker') {
+            const e = c.enemies.find((en) => en.id === ev.enemyId);
+            const phaseThrough = c.has('PHASE_BANK') && c.player.bounces >= 1;
+            const predictedDmg = ev.type === 'enemy_hit' ? ev.dmg : (e?.maxHp ?? 1);
+            const isBankShot = ev.type === 'enemy_hit' ? Boolean(ev.bankShot) : c.player.bounces >= 1;
+            st.hitTarget = {
+              id: ev.enemyId,
+              x: e?.x ?? ev.x,
+              y: e?.y ?? ev.y,
+              r: e?.r ?? 14,
+              kind: ev.kind,
+              phaseThrough,
+              predictedDmg,
+              isLethal: ev.type === 'enemy_ko',
+              isBankShot,
+              impactSpeed: Math.hypot(preStepVx, preStepVy),
+            };
+            points.push({ x: c.player.x, y: c.player.y });
+            if (!phaseThrough) {
+              postHitPoints.push({ x: c.player.x, y: c.player.y });
+            }
+            if (ev.type === 'enemy_hit' && e) {
+              st.kbEnemyId = e.id;
+              st.kbStartX = e.x;
+              st.kbStartY = e.y;
+              kbPath = [{ x: e.x, y: e.y }];
+              const kn = normalize(e.vx, e.vy);
+              st.kbDx = kn.x;
+              st.kbDy = kn.y;
+            }
+          } else if (st.hitTarget && ev.enemyId === st.hitTarget.id) {
+            if (ev.type === 'enemy_hit' && ev.source === 'BANK_PULSE') {
+              st.hitTarget.predictedDmg += ev.dmg;
+            }
+            if (ev.type === 'enemy_ko') {
+              st.hitTarget.isLethal = true;
+              if (ev.isVoid && st.kbEnemyId === ev.enemyId) {
+                st.kbOutcome = 'void';
+                kbPath.push({ x: ev.x, y: ev.y });
+                st.kbDone = true;
               }
-              x -= knx * ov * 0.62;
-              y -= kny * ov * 0.62;
-              const vn = vx * knx + vy * kny;
-              if (vn > 0) {
-                const bounceRest = blockedByArmor ? 1.15 : e.kind === 'block' ? 1.08 : 0.88;
-                vx -= (1 + bounceRest * 0.68) * vn * knx;
-                vy -= (1 + bounceRest * 0.68) * vn * kny;
-              }
-              postHitEnemyCds.set(e.id, 0.11);
-              if (postHitFrames <= 18) postHitPoints.push({ x, y });
-              break;
+            }
+            if (
+              st.kbEnemyId === ev.enemyId &&
+              st.kbOutcome === 'open' &&
+              ev.source &&
+              (ev.source === 'wall_slam' ||
+                ev.source === 'SPIKE_WALLS' ||
+                ev.source === 'scorch' ||
+                ev.source === 'bumper')
+            ) {
+              st.kbOutcome = 'slam';
+              kbPath.push({ x: ev.x, y: ev.y });
+              st.kbDone = true;
             }
           }
+          break;
         }
+        case 'domino_hit':
+          if (st.kbEnemyId !== -1 && st.kbOutcome === 'open') {
+            const ke = c.enemies.find((en) => en.id === st.kbEnemyId);
+            if (ke && dist(ke.x, ke.y, ev.x, ev.y) <= ke.r + 30) {
+              st.kbOutcome = 'domino';
+              kbPath.push({ x: ke.x, y: ke.y });
+              st.kbDone = true;
+            }
+          }
+          break;
       }
+    });
 
-      if (!hitTarget && i % 3 === 0) points.push({ x, y });
-      if (hitTarget && !hitTarget.phaseThrough) {
-        postHitFrames++;
-        if (postHitFrames <= 18 && postHitFrames % 2 === 0) {
-          postHitPoints.push({ x, y });
-        }
-      } else if (hitTarget && hitTarget.phaseThrough && i % 4 === 0) {
-        points.push({ x, y });
+    if (dragLen >= 1e-4) {
+      c.launchShot(dx, dy, power01);
+      if (this.has('GHOST_TWIN')) {
+        st.mirrorPoints = [{ x: c.player.x, y: c.player.y }];
       }
-      if (Math.hypot(vx, vy) < SETTLE_SPEED) stopAfterFrame = true;
-      if (stopAfterFrame) break;
+      let lastGhostX = c.player.x;
+      let ghostFrames = 0;
+      let lastKbX = 0;
+      let lastKbY = 0;
+      let kbTrackingInit = false;
+
+      const maxFrames = 280;
+      for (let i = 0; i < maxFrames && (c.phase === 'shot' || c.phase === 'boomerang'); i++) {
+        const prevPhase = c.phase;
+        const prevPlayerX = c.player.x;
+        const prevPlayerY = c.player.y;
+        preStepVx = c.player.vx;
+        preStepVy = c.player.vy;
+        c.step(1 / 60, false);
+
+        if (c.phase === 'shot') {
+          if (!st.hitTarget && i % 3 === 0) {
+            points.push({ x: c.player.x, y: c.player.y });
+          } else if (st.hitTarget && st.hitTarget.phaseThrough && i % 4 === 0) {
+            points.push({ x: c.player.x, y: c.player.y });
+          } else if (st.hitTarget && !st.hitTarget.phaseThrough) {
+            postHitFrames++;
+            if (postHitFrames <= 18 && postHitFrames % 2 === 0) {
+              postHitPoints.push({ x: c.player.x, y: c.player.y });
+            }
+          }
+
+          if (st.mirrorPoints && ghostFrames < 90) {
+            const ghost = c.orbs.find((o) => o.kind === 'ghost');
+            if (ghost) {
+              ghostFrames++;
+              if (Math.abs(ghost.x - lastGhostX) > 150) {
+                const entryX = ghost.x > ARENA.cx ? ARENA.x : ARENA.right;
+                st.mirrorPoints.push({ x: entryX, y: ghost.y, warpBreak: true });
+                st.mirrorPoints.push({ x: ghost.x, y: ghost.y, warpResume: true });
+              } else if (ghostFrames % 3 === 0) {
+                st.mirrorPoints.push({ x: ghost.x, y: ghost.y });
+              }
+              lastGhostX = ghost.x;
+            }
+          }
+
+          if (st.kbEnemyId !== -1 && !st.kbDone && kbFrames < 52) {
+            const ke = c.enemies.find((en) => en.id === st.kbEnemyId);
+            if (ke && ke.alive) {
+              if (!kbTrackingInit) {
+                kbTrackingInit = true;
+                lastKbX = ke.x;
+                lastKbY = ke.y;
+              }
+              kbFrames++;
+              kbDist += dist(lastKbX, lastKbY, ke.x, ke.y);
+              lastKbX = ke.x;
+              lastKbY = ke.y;
+              if (kbFrames % 3 === 0) {
+                kbPath.push({ x: ke.x, y: ke.y });
+              }
+              if (Math.hypot(ke.vx, ke.vy) < 12) {
+                kbPath.push({ x: ke.x, y: ke.y });
+                st.kbDone = true;
+              }
+            }
+          }
+
+          if (st.bombHit && st.trackedBombId !== -1 && bombFrames < 52) {
+            const tb = c.bombs.find((b) => b.id === st.trackedBombId);
+            if (tb && tb.alive) {
+              bombFrames++;
+              if (bombFrames % 3 === 0) {
+                st.bombHit.path.push({ x: tb.x, y: tb.y });
+              }
+              if (Math.hypot(tb.vx, tb.vy) < 12) {
+                st.bombHit.path.push({ x: tb.x, y: tb.y });
+                st.trackedBombId = -1;
+              }
+            }
+          }
+        } else if (c.phase === 'boomerang') {
+          if (prevPhase !== 'boomerang' && !st.boomArc) {
+            st.boomArc = [{ x: prevPlayerX, y: prevPlayerY }];
+          }
+          st.boomArc?.push({ x: c.player.x, y: c.player.y });
+        }
+      }
     }
 
-    if (!hitTarget) {
+    if (!st.hitTarget) {
       const last = points[points.length - 1];
-      if (!last || last.x !== x || last.y !== y) points.push({ x, y });
-    }
-
-    // Boomerang predicted rest point & arc
-    let finalX = x;
-    let finalY = y;
-    let boomArc: ShotPreview['boomArc'] = null;
-    if (hasBoom) {
-      const bdx = this.player.x - x;
-      const bdy = this.player.y - y;
-      const bd = Math.hypot(bdx, bdy);
-      if (bd >= 26) {
-        const rn = normalize(bdx, bdy);
-        const reel = clamp(bd * 0.36, 44, 112);
-        const bx2 = clamp(x + rn.x * reel, ARENA.x + r + 6, ARENA.right - r - 6);
-        const by2 = clamp(y + rn.y * reel, ARENA.y + r + 6, ARENA.bottom - r - 6);
-        const rn2 = normalize(bx2 - x, by2 - y);
-        const perpX = -rn2.y;
-        const perpY = rn2.x;
-        boomArc = [];
-        for (let k = 0; k <= 8; k++) {
-          const tt = k / 8;
-          const bulge = Math.sin(tt * Math.PI) * 18;
-          boomArc.push({
-            x: clamp(lerp(x, bx2, tt) + perpX * bulge, ARENA.x + r + 4, ARENA.right - r - 4),
-            y: clamp(lerp(y, by2, tt) + perpY * bulge, ARENA.y + r + 4, ARENA.bottom - r - 4),
-          });
-        }
-        finalX = boomArc[boomArc.length - 1].x;
-        finalY = boomArc[boomArc.length - 1].y;
+      if (!last || last.x !== c.player.x || last.y !== c.player.y) {
+        points.push({ x: c.player.x, y: c.player.y });
+      }
+    } else {
+      const finalE = c.enemies.find((en) => en.id === st.hitTarget!.id);
+      if (!finalE || !finalE.alive) {
+        st.hitTarget.isLethal = true;
       }
     }
 
-    // Mirror preview for GHOST_TWIN
-    let mirrorPoints: PreviewPoint[] | null = null;
-    if (this.has('GHOST_TWIN')) {
-      const baseAngle = Math.atan2(n.y, -n.x);
-      let mDirX = -n.x;
-      let mDirY = n.y;
-      if (Math.abs(n.x) < 0.14) {
-        const spread = n.x >= 0 ? 0.24 : -0.24;
-        mDirX = Math.cos(baseAngle + spread);
-        mDirY = Math.sin(baseAngle + spread);
-      }
-      mirrorPoints = this.traceMirrorPreview(mDirX, mDirY, startSpeed);
+    let knockback: ShotPreview['knockback'] = null;
+    if (st.kbEnemyId !== -1 && kbPath.length > 1 && (!st.hitTarget?.isLethal || st.kbOutcome === 'void')) {
+      knockback = {
+        x: st.kbStartX,
+        y: st.kbStartY,
+        dx: st.kbDx,
+        dy: st.kbDy,
+        len: Math.round(kbDist),
+        path: kbPath,
+        outcome: st.kbOutcome,
+      };
     }
 
+    const finalX = c.player.x;
+    const finalY = c.player.y;
     const restRings: ShotPreview['restRings'] = [];
-    if (hasMag) restRings.push({ kind: 'magnet', x: finalX, y: finalY, r: 165 });
-    if (hasRep) restRings.push({ kind: 'repulse', x: finalX, y: finalY, r: hasMag ? 145 : 130 });
+    if (this.has('MAGNETIC_REST')) restRings.push({ kind: 'magnet', x: finalX, y: finalY, r: 165 });
+    if (this.has('REPULSOR_HALO')) {
+      restRings.push({ kind: 'repulse', x: finalX, y: finalY, r: this.has('MAGNETIC_REST') ? 145 : 130 });
+    }
 
-    const restInDanger = this.evaluateRestSafety(finalX, finalY, hitTarget?.isLethal ? hitTarget.id : -1);
-    const restCertain = !hitTarget && !bombHit && gemHits.length === 0;
-
-    const ghostBumper =
-      hasBumperWake && firstWallBounce
-        ? {
-            x: clamp(firstWallBounce.x, ARENA.x + 36, ARENA.right - 36),
-            y: clamp(firstWallBounce.y, ARENA.y + 36, ARENA.bottom - 36),
-            r: 14,
-          }
-        : null;
+    const restCertain = c.phase !== 'shot' && c.phase !== 'boomerang';
+    const restInDanger = c.evaluateRestSafety(finalX, finalY, st.hitTarget?.isLethal ? st.hitTarget.id : -1);
 
     return {
       points,
       bouncePoints,
-      mirrorPoints,
-      hitTarget,
+      mirrorPoints: st.mirrorPoints,
+      hitTarget: st.hitTarget,
       knockback,
       gemHits,
       relayHits,
-      bombHit,
-      scorchedHit,
-      armorBlocked,
-      pedestalHit,
-      boomArc,
+      bombHit: st.bombHit,
+      scorchedHit: st.scorchedHit,
+      armorBlocked: st.armorBlocked,
+      pedestalHit: st.pedestalHit,
+      boomArc: st.boomArc,
       restRings,
       restInDanger,
-      ghostBumper,
+      ghostBumper: st.ghostBumper,
       bankPulseMarks,
       postHitPoints,
       restCertain,
+      movingBounceGhosts,
       endX: finalX,
       endY: finalY,
       power01,
@@ -2417,340 +2340,6 @@ export class VectorSim {
       }
     }
     return false;
-  }
-
-  private predictBombOutcome(
-    bomb: FuseBomb,
-    initVx: number,
-    initVy: number
-  ): { outcome: 'defuse' | 'enemy' | 'open'; path: { x: number; y: number }[] } {
-    let x = bomb.x;
-    let y = bomb.y;
-    let vx = initVx;
-    let vy = initVy;
-    const dt = 1 / 60;
-    const subDt = dt / SUBSTEPS;
-    const drag = Math.pow(this.getEnemyDragBase(), subDt);
-    const path: { x: number; y: number }[] = [{ x, y }];
-
-    for (let i = 0; i < 48; i++) {
-      for (let s = 0; s < SUBSTEPS; s++) {
-        const spd = Math.hypot(vx, vy);
-        if (spd < 10) break;
-
-        const bBoost = 860 * this.getBoostAccelMult() * subDt;
-        for (const lane of this.boostLanes) {
-          if (pointInBoostLane(x, y, lane, 4)) {
-            vx += lane.dirX * bBoost;
-            vy += lane.dirY * bBoost;
-            const ns = Math.hypot(vx, vy);
-            if (ns > 600) {
-              vx = (vx / ns) * 600;
-              vy = (vy / ns) * 600;
-            }
-          }
-        }
-
-        for (const pkt of this.pockets) {
-          const pd = dist(x, y, pkt.x, pkt.y);
-          const funPad = pkt.isInterior ? 20 : 18;
-          if (pd < pkt.r + bomb.r + funPad && pd > 1e-3) {
-            vx += ((pkt.x - x) / pd) * 230 * subDt;
-            vy += ((pkt.y - y) / pd) * 230 * subDt;
-          }
-        }
-
-        x += vx * subDt;
-        y += vy * subDt;
-        vx *= drag;
-        vy *= drag;
-
-        for (const pkt of this.pockets) {
-          if (dist(x, y, pkt.x, pkt.y) < pkt.r + (pkt.isInterior ? 6 : 11)) {
-            path.push({ x: pkt.x, y: pkt.y });
-            return { outcome: 'defuse', path };
-          }
-        }
-
-        if (spd >= 85) {
-          for (const e of this.enemies) {
-            if (!e.alive) continue;
-            if (dist(x, y, e.x, e.y) < bomb.r + e.r) {
-              path.push({ x: e.x, y: e.y });
-              return { outcome: 'enemy', path };
-            }
-          }
-        }
-
-        for (const obs of this.obstacles) {
-          const odx = x - obs.x;
-          const ody = y - obs.y;
-          const od = Math.hypot(odx, ody);
-          if (od < bomb.r + obs.r && od > 1e-4) {
-            const onx = odx / od;
-            const ony = ody / od;
-            x = obs.x + onx * (bomb.r + obs.r + 0.5);
-            y = obs.y + ony * (bomb.r + obs.r + 0.5);
-            const vn = vx * onx + vy * ony;
-            if (vn < 0) {
-              const rest = obs.kind === 'bumper' ? 1.12 : 0.85;
-              vx -= (1 + rest) * vn * onx;
-              vy -= (1 + rest) * vn * ony;
-            }
-          }
-        }
-
-        if (x - bomb.r < ARENA.x) {
-          x = ARENA.x + bomb.r;
-          vx = Math.abs(vx) * 0.84;
-          path.push({ x, y });
-        } else if (x + bomb.r > ARENA.right) {
-          x = ARENA.right - bomb.r;
-          vx = -Math.abs(vx) * 0.84;
-          path.push({ x, y });
-        }
-        if (y - bomb.r < ARENA.y) {
-          y = ARENA.y + bomb.r;
-          vy = Math.abs(vy) * 0.84;
-          path.push({ x, y });
-        } else if (y + bomb.r > ARENA.bottom) {
-          y = ARENA.bottom - bomb.r;
-          vy = -Math.abs(vy) * 0.84;
-          path.push({ x, y });
-        }
-      }
-      if (i % 4 === 0) path.push({ x, y });
-      if (Math.hypot(vx, vy) < 16) break;
-    }
-
-    path.push({ x, y });
-    return { outcome: 'open', path };
-  }
-
-  private traceMirrorPreview(dirX: number, dirY: number, startSpeed: number): PreviewPoint[] {
-    let x = this.player.x;
-    let y = this.player.y;
-    let vx = dirX * startSpeed;
-    let vy = dirY * startSpeed;
-    const r = this.player.r - 1;
-    const dt = 1 / 60;
-    const hasWarp = this.has('WARP_WALLS');
-    const pts: PreviewPoint[] = [{ x, y }];
-    let warps = 0;
-
-    for (let i = 0; i < 85; i++) {
-      const mBoost = 850 * this.getBoostAccelMult() * dt;
-      for (const lane of this.boostLanes) {
-        if (pointInBoostLane(x, y, lane, 4)) {
-          vx += lane.dirX * mBoost;
-          vy += lane.dirY * mBoost;
-          const spd = Math.hypot(vx, vy);
-          if (spd > MAX_SPEED) {
-            vx = (vx / spd) * MAX_SPEED;
-            vy = (vy / spd) * MAX_SPEED;
-          }
-        }
-      }
-      x += vx * dt;
-      y += vy * dt;
-      const mBody = { x, y, vx, vy, r };
-      this.bounceOffPockets(mBody);
-      x = mBody.x;
-      y = mBody.y;
-      vx = mBody.vx;
-      vy = mBody.vy;
-      let hit = false;
-      if (hasWarp && warps < MAX_ORB_PORTAL_WARPS) {
-        if (x < ARENA.x - 1) {
-          pts.push({ x: ARENA.x, y, warpBreak: true });
-          x = ARENA.right - 3;
-          pts.push({ x, y, warpResume: true });
-          warps++;
-        } else if (x > ARENA.right + 1) {
-          pts.push({ x: ARENA.right, y, warpBreak: true });
-          x = ARENA.x + 3;
-          pts.push({ x, y, warpResume: true });
-          warps++;
-        }
-      } else {
-        if (x - r < ARENA.x) {
-          x = ARENA.x + r;
-          vx = Math.abs(vx) * WALL_RESTITUTION;
-          hit = true;
-        } else if (x + r > ARENA.right) {
-          x = ARENA.right - r;
-          vx = -Math.abs(vx) * WALL_RESTITUTION;
-          hit = true;
-        }
-      }
-      if (y - r < ARENA.y) {
-        y = ARENA.y + r;
-        vy = Math.abs(vy) * WALL_RESTITUTION;
-        hit = true;
-      } else if (y + r > ARENA.bottom) {
-        y = ARENA.bottom - r;
-        vy = -Math.abs(vy) * WALL_RESTITUTION;
-        hit = true;
-      }
-      for (const obs of this.obstacles) {
-        const odx = x - obs.x;
-        const ody = y - obs.y;
-        const od = Math.hypot(odx, ody);
-        if (od < r + obs.r && od > 1e-4) {
-          const onx = odx / od;
-          const ony = ody / od;
-          x = obs.x + onx * (r + obs.r + 0.5);
-          y = obs.y + ony * (r + obs.r + 0.5);
-          const vn = vx * onx + vy * ony;
-          if (vn < 0) {
-            const rest = obs.kind === 'bumper' ? (this.has('PINBALL_COIL') ? 1.18 : 1.06) : 0.92;
-            vx -= (1 + rest) * vn * onx;
-            vy -= (1 + rest) * vn * ony;
-            hit = true;
-          }
-        }
-      }
-      if (hit || i % 4 === 0) pts.push({ x, y });
-      const drag = Math.pow(this.getPlayerDragBase(), dt);
-      vx *= drag;
-      vy *= drag;
-      if (Math.hypot(vx, vy) < SETTLE_SPEED) break;
-    }
-    pts.push({ x, y });
-    return pts;
-  }
-
-  private predictKnockOutcome(
-    enemy: VectorEnemy,
-    initVx: number,
-    initVy: number
-  ): { outcome: 'void' | 'domino' | 'gem' | 'slam' | 'open'; dist: number; path: { x: number; y: number }[] } {
-    let x = enemy.x;
-    let y = enemy.y;
-    let vx = initVx;
-    let vy = initVy;
-    const dt = 1 / 60;
-    const subDt = dt / SUBSTEPS;
-    const slamSpeed = this.has('SPIKE_WALLS')
-      ? enemy.kind === 'boss'
-        ? BOSS_SPIKE_SLAM_SPEED
-        : SPIKE_WALL_SLAM_SPEED
-      : WALL_SLAM_SPEED;
-    const drag = Math.pow(this.getEnemyDragBase(), subDt);
-    const path: { x: number; y: number }[] = [{ x, y }];
-    let totalDist = 0;
-
-    for (let i = 0; i < 48; i++) {
-      for (let s = 0; s < SUBSTEPS; s++) {
-        const spd = Math.hypot(vx, vy);
-        if (spd < 10) break;
-
-        const eBoost = 820 * this.getBoostAccelMult() * subDt;
-        for (const lane of this.boostLanes) {
-          if (pointInBoostLane(x, y, lane, 4)) {
-            vx += lane.dirX * eBoost;
-            vy += lane.dirY * eBoost;
-            const ns = Math.hypot(vx, vy);
-            if (ns > 560) {
-              vx = (vx / ns) * 560;
-              vy = (vy / ns) * 560;
-            }
-          }
-        }
-
-        // Gentle pocket lip funneling (non-boss only)
-        if (enemy.kind !== 'boss' && spd >= 24) {
-          for (const pkt of this.pockets) {
-            const pd = dist(x, y, pkt.x, pkt.y);
-            const funPad = pkt.isInterior ? 20 : 18;
-            if (pd < pkt.r + enemy.r + funPad && pd > 1e-3) {
-              vx += ((pkt.x - x) / pd) * 220 * subDt;
-              vy += ((pkt.y - y) / pd) * 220 * subDt;
-            }
-          }
-        }
-
-        const nxPos = x + vx * subDt;
-        const nyPos = y + vy * subDt;
-        totalDist += Math.hypot(nxPos - x, nyPos - y);
-        x = nxPos;
-        y = nyPos;
-        vx *= drag;
-        vy *= drag;
-
-        // Pockets
-        for (const pkt of this.pockets) {
-          if (dist(x, y, pkt.x, pkt.y) < pkt.r + (pkt.isInterior ? 6 : 11)) {
-            path.push({ x: pkt.x, y: pkt.y });
-            if (enemy.kind === 'boss') {
-              return { outcome: 'slam', dist: totalDist, path };
-            }
-            return { outcome: 'void', dist: totalDist, path };
-          }
-        }
-
-        // Other enemies (domino)
-        for (const other of this.enemies) {
-          if (!other.alive || other.id === enemy.id) continue;
-          if (dist(x, y, other.x, other.y) < enemy.r + other.r + 1) {
-            path.push({ x, y });
-            return { outcome: 'domino', dist: totalDist, path };
-          }
-        }
-
-        // Pop-Gems
-        for (const g of this.gems) {
-          if (g.alive && dist(x, y, g.x, g.y) < enemy.r + g.r) {
-            path.push({ x: g.x, y: g.y });
-            return { outcome: 'gem', dist: totalDist, path };
-          }
-        }
-
-        // Obstacles (both bumpers and pillars!)
-        for (const obs of this.obstacles) {
-          const odx = x - obs.x;
-          const ody = y - obs.y;
-          const od = Math.hypot(odx, ody);
-          if (od < enemy.r + obs.r && od > 1e-4) {
-            path.push({ x, y });
-            if (obs.kind === 'bumper' && spd >= 95) {
-              return { outcome: 'slam', dist: totalDist, path };
-            }
-            const onx = odx / od;
-            const ony = ody / od;
-            x = obs.x + onx * (enemy.r + obs.r + 0.5);
-            y = obs.y + ony * (enemy.r + obs.r + 0.5);
-            const vn = vx * onx + vy * ony;
-            if (vn < 0) {
-              const rest = obs.kind === 'bumper' ? this.getEnemyBumperRestitution() : 0.78;
-              vx -= (1 + rest) * vn * onx;
-              vy -= (1 + rest) * vn * ony;
-            }
-          }
-        }
-
-        // Outer walls
-        const hitWall =
-          x - enemy.r < ARENA.x ||
-          x + enemy.r > ARENA.right ||
-          y - enemy.r < ARENA.y ||
-          y + enemy.r > ARENA.bottom;
-        if (hitWall) {
-          const wx = clamp(x, ARENA.x + enemy.r, ARENA.right - enemy.r);
-          const wy = clamp(y, ARENA.y + enemy.r, ARENA.bottom - enemy.r);
-          path.push({ x: wx, y: wy });
-          if (spd >= slamSpeed) {
-            return { outcome: 'slam', dist: totalDist, path };
-          }
-          return { outcome: 'open', dist: totalDist, path };
-        }
-      }
-      if (i % 4 === 0) path.push({ x, y });
-      if (Math.hypot(vx, vy) < 16) break;
-    }
-
-    path.push({ x, y });
-    return { outcome: 'open', dist: totalDist, path };
   }
 
   launchShot(dirX: number, dirY: number, power01: number): boolean {
@@ -3170,7 +2759,7 @@ export class VectorSim {
           p.vy -= (1 + rest) * vn * ny;
           this.capSpeed(p);
           obs.pulse = 1;
-          this.onPlayerBumperBounce(obs.x, obs.y, nx, ny, obs.kind === 'bumper', false);
+          this.onPlayerBumperBounce(obs.x, obs.y, nx, ny, obs.kind === 'bumper', false, obs.r, Boolean(obs.orbit));
         }
       }
     }
@@ -3196,7 +2785,7 @@ export class VectorSim {
             if (preSpd >= 350 || p.bounces >= 1) {
               this.crackBossShield(e, sh.index, sh.x, sh.y);
             }
-            this.onPlayerBumperBounce(sh.x, sh.y, nx, ny, true, true);
+            this.onPlayerBumperBounce(sh.x, sh.y, nx, ny, true, true, sh.r, true);
           }
         }
       }
@@ -3433,7 +3022,16 @@ export class VectorSim {
     this.tryRicochetEcho(hx, hy, p.bounces, 3);
   }
 
-  private onPlayerBumperBounce(hx: number, hy: number, nx: number, ny: number, isBumper: boolean, isShield: boolean): void {
+  private onPlayerBumperBounce(
+    hx: number,
+    hy: number,
+    nx: number,
+    ny: number,
+    isBumper: boolean,
+    isShield: boolean,
+    hitR?: number,
+    moving = false
+  ): void {
     const p = this.player;
     p.bounces++;
     p.squash = 0.28;
@@ -3468,7 +3066,16 @@ export class VectorSim {
       this.emitMod('BANK_PULSE', `PULSE +${p.bankPulseCharge}`, hx, hy);
     }
 
-    this.emit({ type: 'bumper_hit', x: hx, y: hy, pinball, shield: isShield });
+    this.emit({
+      type: 'bumper_hit',
+      x: hx,
+      y: hy,
+      pinball,
+      shield: isShield,
+      pillar: !isBumper && !isShield,
+      r: hitR,
+      moving,
+    });
     this.trySplitterOrbs(p.x, p.y, p.vx, p.vy, nx, ny, 2);
     this.tryRicochetEcho(hx, hy, p.bounces, 3);
   }
@@ -3601,7 +3208,12 @@ export class VectorSim {
         }
         const smallKb = clamp(275 + pSpd * 0.56, 265, 560) * mass * 0.22;
         this.applyEnemyKnock(e, nx * smallKb, ny * smallKb);
-        this.emit({ type: 'armor_block', x: e.x + Math.cos(e.armorAngle) * e.r, y: e.y + Math.sin(e.armorAngle) * e.r });
+        this.emit({
+          type: 'armor_block',
+          x: e.x + Math.cos(e.armorAngle) * e.r,
+          y: e.y + Math.sin(e.armorAngle) * e.r,
+          enemyId: e.id,
+        });
         return;
       } else if (p.bounces >= 1) {
         flankBonus = 1;
@@ -4492,6 +4104,7 @@ export class VectorSim {
         bankShot,
         combo: this.turnChain,
         angle,
+        source,
       });
     }
   }

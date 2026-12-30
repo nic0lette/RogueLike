@@ -30,21 +30,24 @@ import {
 import {
   ARENA,
   MAX_DRAG_PX,
-  MIN_DRAG_PX,
   OVERTIME_ESCALATE_TURN,
   TOTAL_STAGES,
   VectorSim,
+  type ShotPreview,
   type VectorEnemy,
   type VectorEvent,
 } from './engine';
 import { VECTOR_ROUTE_MAP, VECTOR_UPGRADES, VECTOR_UPGRADE_MAP } from './upgrades';
+
+const CANCEL_ANCHOR_R = 24;
+const CANCEL_ZONE = { x: ARENA.cx, y: ARENA.y + 22, w: 108, h: 32 } as const;
 
 export const VECTOR_META: GameMetadata = {
   id: 'vector',
   name: 'VECTOR',
   kicker: 'Slingshot Billiards',
   tagline: 'Pull back anywhere to bank, domino-slam, and pocket foes.',
-  controlSummary: 'Drag back anywhere to aim & launch. Return to drag anchor, right-click, or Esc to cancel. Hold during a shot for 2× speed.',
+  controlSummary: 'Drag back anywhere to aim & launch. Slide back to ✕, drag to CANCEL, or tap with a 2nd finger to cancel. Hold during a shot for 2× speed.',
   verbPill: 'SLING',
   accent: 'sage',
   icon: 'game_vector',
@@ -110,12 +113,14 @@ class VectorGame implements GamePrototype {
   private onPointerDownBound = (e: PointerEvent) => this.handlePointerDown(e);
   private onPointerMoveBound = (e: PointerEvent) => this.handlePointerMove(e);
   private onPointerUpBound = (e: PointerEvent) => this.handlePointerUp(e);
-  private onPointerCancelBound = (e: PointerEvent) => this.handlePointerUp(e);
+  private onPointerCancelBound = (e: PointerEvent) => this.handlePointerCancel(e);
   private onContextMenuBound = (e: MouseEvent) => this.handleContextMenu(e);
   private onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
 
   private lastHudKey = '';
   private simAccum = 0;
+  private cachedPreviewKey = '';
+  private cachedPreview: ShotPreview | null = null;
   private stageClearDelay = 0;
   private applyingUpgrade = false;
   private pendingUpgradeOffer: { choices: UpgradeOffer[]; subtitle?: string } | null = null;
@@ -186,6 +191,8 @@ class VectorGame implements GamePrototype {
     this.ffPointerId = null;
     this.bufferedDrag = null;
     this.simAccum = 0;
+    this.cachedPreviewKey = '';
+    this.cachedPreview = null;
     this.mounted = false;
   }
 
@@ -199,6 +206,8 @@ class VectorGame implements GamePrototype {
     this.ffPointerId = null;
     this.bufferedDrag = null;
     this.simAccum = 0;
+    this.cachedPreviewKey = '';
+    this.cachedPreview = null;
     this.stageClearDelay = 0;
     this.pendingUpgradeOffer = null;
     this.pendingRouteOffer = null;
@@ -233,6 +242,8 @@ class VectorGame implements GamePrototype {
     this.particles.clear();
     this.trails.clear();
     this.simAccum = 0;
+    this.cachedPreviewKey = '';
+    this.cachedPreview = null;
     this.announceStageStart(false);
     this.pushHud(true);
   }
@@ -390,10 +401,19 @@ class VectorGame implements GamePrototype {
     });
   }
 
+  private isInCancelZone(p: { x: number; y: number }): boolean {
+    return (
+      Math.abs(p.x - CANCEL_ZONE.x) <= CANCEL_ZONE.w * 0.5 &&
+      Math.abs(p.y - CANCEL_ZONE.y) <= CANCEL_ZONE.h * 0.5
+    );
+  }
+
   private cancelActiveDrag(): void {
     if (!this.dragging) return;
     this.dragging = false;
     this.pointerId = null;
+    this.cachedPreviewKey = '';
+    this.cachedPreview = null;
     sound.tap();
   }
 
@@ -417,6 +437,11 @@ class VectorGame implements GamePrototype {
       return;
     }
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // 2nd-finger tap while dragging cancels the shot cleanly (handy when thumb starts near bottom edge)
+    if (this.dragging && e.pointerId !== this.pointerId) {
+      this.cancelActiveDrag();
+      return;
+    }
     sound.unlock();
     const p = this.canvasCtrl.toWorld(e.clientX, e.clientY);
 
@@ -450,6 +475,20 @@ class VectorGame implements GamePrototype {
     }
   }
 
+  private handlePointerCancel(e: PointerEvent): void {
+    if (this.ffPointerId !== null && e.pointerId === this.ffPointerId) {
+      this.fastForward = false;
+      this.ffPointerId = null;
+      this.pushHud();
+    }
+    if (this.bufferedDrag && e.pointerId === this.bufferedDrag.pointerId) {
+      this.bufferedDrag = null;
+    }
+    if (this.dragging && e.pointerId === this.pointerId) {
+      this.cancelActiveDrag();
+    }
+  }
+
   private handlePointerUp(e: PointerEvent): void {
     if (this.ffPointerId !== null && e.pointerId === this.ffPointerId) {
       this.fastForward = false;
@@ -462,12 +501,14 @@ class VectorGame implements GamePrototype {
     if (!this.dragging || e.pointerId !== this.pointerId) return;
     this.dragging = false;
     this.pointerId = null;
+    this.cachedPreviewKey = '';
+    this.cachedPreview = null;
 
     if (this.paused || this.sim.phase !== 'aim') return;
     const dx = this.dragStart.x - this.dragNow.x;
     const dy = this.dragStart.y - this.dragNow.y;
     const d = Math.hypot(dx, dy);
-    if (d < MIN_DRAG_PX) {
+    if (d < CANCEL_ANCHOR_R || this.isInCancelZone(this.dragNow)) {
       sound.tap();
       return;
     }
@@ -1858,31 +1899,81 @@ class VectorGame implements GamePrototype {
     const dx = this.dragStart.x - this.dragNow.x;
     const dy = this.dragStart.y - this.dragNow.y;
     const dragLen = Math.hypot(dx, dy);
+    const inAnchorCancel = dragLen < CANCEL_ANCHOR_R;
+    const inTopCancel = this.isInCancelZone(this.dragNow);
 
-    // Honest cancel reticle at dragStart
-    if (dragLen < MIN_DRAG_PX) {
+    const drawAnchorX = (x: number, y: number, r: number, stroke: string, alpha = 1) => {
       ctx.save();
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
-      ctx.arc(this.dragStart.x, this.dragStart.y, MIN_DRAG_PX + 2, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(217, 93, 57, 0.75)';
-      ctx.lineWidth = 2.2;
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = r >= CANCEL_ANCHOR_R ? 2.2 : 1.6;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
+      ctx.setLineDash([]);
+      const arm = 5;
+      ctx.beginPath();
+      ctx.moveTo(x - arm, y - arm);
+      ctx.lineTo(x + arm, y + arm);
+      ctx.moveTo(x + arm, y - arm);
+      ctx.lineTo(x - arm, y + arm);
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
       ctx.restore();
-      drawFloatingPill(ctx, this.dragStart.x, this.dragStart.y - 24, 'CANCEL', PALETTE.terra, PALETTE.white, 8.5);
+    };
+
+    const drawCancelPill = (active: boolean) => {
+      ctx.save();
+      const label = active ? '✕ RELEASE TO CANCEL' : '✕ CANCEL';
+      const w = active ? 138 : 88;
+      const h = 26;
+      const cx = CANCEL_ZONE.x;
+      const cy = CANCEL_ZONE.y;
+      ctx.font = `800 9.5px ${FONT_MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      roundedRectPath(ctx, cx - w / 2, cy - h / 2, w, h, h / 2);
+      ctx.fillStyle = active ? PALETTE.terra : 'rgba(255, 255, 255, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.ink : 'rgba(30, 36, 43, 0.35)';
+      ctx.lineWidth = active ? 2 : 1.4;
+      ctx.stroke();
+      ctx.fillStyle = active ? PALETTE.white : PALETTE.ink;
+      ctx.fillText(label, cx, cy + 0.5);
+      ctx.restore();
+    };
+
+    // Honest cancel reticle at dragStart (forgiving 24px deadzone)
+    if (inAnchorCancel) {
+      drawAnchorX(this.dragStart.x, this.dragStart.y, CANCEL_ANCHOR_R, PALETTE.terra, 0.88);
+      const pillX = clamp(this.dragStart.x, ARENA.x + 42, ARENA.right - 42);
+      const pillY = clamp(this.dragStart.y - CANCEL_ANCHOR_R - 14, ARENA.y + 18, ARENA.bottom - 18);
+      drawFloatingPill(ctx, pillX, pillY, 'CANCEL', PALETTE.terra, PALETTE.white, 8.5);
       return;
     }
 
-    const preview = this.sim.previewShot(dx, dy);
+    // Highlighted top CANCEL drop zone
+    if (inTopCancel) {
+      drawAnchorX(this.dragStart.x, this.dragStart.y, 20, PALETTE.terra, 0.45);
+      drawCancelPill(true);
+      return;
+    }
 
-    // Subtle drag anchor ring
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(this.dragStart.x, this.dragStart.y, 7, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(30, 36, 43, 0.25)';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-    ctx.restore();
+    const previewKey = `${this.sim.stage}:${this.sim.turns}:${Math.round(dx * 2)}:${Math.round(dy * 2)}:${p.x.toFixed(1)}:${p.y.toFixed(1)}`;
+    let preview: ShotPreview;
+    if (this.cachedPreview && this.cachedPreviewKey === previewKey) {
+      preview = this.cachedPreview;
+    } else {
+      preview = this.sim.previewShot(dx, dy);
+      this.cachedPreviewKey = previewKey;
+      this.cachedPreview = preview;
+    }
+
+    // Subtle anchor cancel ring with ✕ + top CANCEL pill while dragging
+    drawAnchorX(this.dragStart.x, this.dragStart.y, 22, 'rgba(30, 36, 43, 0.3)', 1);
+    drawCancelPill(false);
 
     // GHOST_TWIN mirror path
     if (preview.mirrorPoints && preview.mirrorPoints.length > 1) {
@@ -2057,6 +2148,20 @@ class VectorGame implements GamePrototype {
         drewHotLabel = true;
         drawFloatingPill(ctx, clamp(bp.x, ARENA.x + 34, ARENA.right - 34), clamp(bp.y - 12, ARENA.y + 14, ARENA.bottom - 14), 'HOT RAIL!', PALETTE.boss, PALETTE.white, 7.5);
       }
+    }
+
+    // Moving bumper/shield ghost outlines at predicted future impact spot
+    for (const mg of preview.movingBounceGhosts) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(mg.x, mg.y, mg.r, 0, Math.PI * 2);
+      ctx.fillStyle = mg.kind === 'shield' ? 'rgba(122, 36, 24, 0.14)' : 'rgba(217, 155, 38, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = mg.kind === 'shield' ? 'rgba(122, 36, 24, 0.38)' : 'rgba(217, 155, 38, 0.48)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // BUMPER_WAKE ghost bumper preview
